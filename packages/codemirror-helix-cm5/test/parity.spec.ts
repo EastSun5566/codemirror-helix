@@ -51,6 +51,15 @@ async function runCommand(command: Command): Promise<void> {
     await browser.execute((value) => window.cm5Test.setClipboard(value), command.copy);
     return;
   }
+  if ("clipboardUnavailable" in command) {
+    await browser.execute(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+    });
+    return;
+  }
   await call((api) => api.setWrapping(0, true));
 }
 
@@ -80,8 +89,14 @@ describe("codemirror-helix-cm5 CM6 parity", () => {
 
     test(name, async () => {
       await browser.execute(
-        (initial) => window.cm5Test.create(initial),
-        sourceText(source),
+        ({ text, initialSelection }) => window.cm5Test.create(text, initialSelection),
+        {
+          text: sourceText(source),
+          initialSelection:
+            typeof source === "string" || Array.isArray(source)
+              ? undefined
+              : source.initialSelection,
+        },
       );
       for (const command of commands) {
         await runCommand(command);

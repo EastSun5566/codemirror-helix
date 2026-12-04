@@ -1,12 +1,22 @@
 import { EditorView } from "@codemirror/view";
 import { helix } from "../";
-import { Compartment, EditorSelection, type Extension } from "@codemirror/state";
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type Extension,
+} from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
+import type { InitialSelection } from "../../../test/fixtures/cm6-command-cases.ts";
 
 declare global {
   interface Window {
     view?: EditorView;
-    initEditor(doc: string, lang: string | null): Promise<void>;
+    initEditor(
+      doc: string,
+      lang: string | null,
+      initialSelection?: InitialSelection,
+    ): Promise<void>;
     lineWrap(): Promise<number>;
   }
 }
@@ -18,7 +28,11 @@ const languages: Record<string, () => Extension> = {
 let view: EditorView | null = null;
 let compartment: Compartment | undefined;
 
-async function initEditor(doc: string, lang: string | null) {
+async function initEditor(
+  doc: string,
+  lang: string | null,
+  initialSelection?: InitialSelection,
+) {
   const language = lang != null ? languages[lang] : null;
   const parent = document.querySelector("#editor")!;
 
@@ -30,7 +44,13 @@ async function initEditor(doc: string, lang: string | null) {
   view = new EditorView({
     doc,
     parent,
-    extensions: [helix(), ...(language ? [language()] : []), compartment.of([])],
+    selection: initialSelection && EditorSelection.fromJSON(initialSelection),
+    extensions: [
+      helix(),
+      ...(language ? [language()] : []),
+      compartment.of([]),
+      EditorState.allowMultipleSelections.of(true),
+    ],
   });
 
   await new Promise<void>((resolve) => setTimeout(resolve, 0));

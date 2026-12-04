@@ -109,6 +109,10 @@ export async function readRegister(
 ) {
   switch (register) {
     case "+": {
+      if (!navigator.clipboard) {
+        throw new Error("Unable to read from the clipboard");
+      }
+
       const yanked = readSyncRegister(state, "+");
 
       const copied = await navigator.clipboard.readText();
@@ -194,7 +198,7 @@ export const registersField = StateField.define<Record<string, Array<string | Te
           }
           case "+": {
             navigator.clipboard
-              .writeText(
+              ?.writeText(
                 // FIXME: proper line ending?
                 value.map((yank) => yank.toString()).join("\n"),
               )

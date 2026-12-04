@@ -236,12 +236,16 @@ export function helix(
       return true;
     },
     async readClipboard() {
-      return navigator.clipboard?.readText ? navigator.clipboard.readText() : "";
+      if (!navigator.clipboard?.readText) {
+        throw new Error("System clipboard is unavailable");
+      }
+      return navigator.clipboard.readText();
     },
     async writeClipboard(text) {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("System clipboard is unavailable");
       }
+      await navigator.clipboard.writeText(text);
     },
     indent(direction) {
       mutate(() =>

@@ -1,6 +1,6 @@
 import { EditorView, Panel } from "@codemirror/view";
 import { EditorSelection, type FacetReader, type Text } from "@codemirror/state";
-import type { TypableCommand } from "./lib";
+import type { CommandPanelMessage, TypableCommand } from "./lib";
 import {
   modeStatus,
   readRegister,
@@ -74,11 +74,6 @@ export const panelTheme = {
       background: "#777",
     },
   }),
-};
-
-export type CommandPanelMessage = {
-  message: string;
-  error?: boolean;
 };
 
 export class CommandPanel implements Panel {

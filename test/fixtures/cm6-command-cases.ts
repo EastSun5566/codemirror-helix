@@ -23,7 +23,13 @@ export type Text = string | string[];
 
 // the editor source described as text or, optionally,
 // as text plus a language to be added to the editor config
-export type Source = Text | { lang: string; source: Text };
+export type InitialSelection = {
+  ranges: Array<{ anchor: number; head: number }>;
+  main: number;
+};
+export type Source =
+  | Text
+  | { lang?: string; source: Text; initialSelection?: InitialSelection };
 
 // a command to send to the editor
 export type Command =
@@ -31,6 +37,7 @@ export type Command =
   | string
   // instructs the browser to enter that text into the clipboard
   | { copy: string }
+  | { clipboardUnavailable: true }
   | { wrap: number };
 
 // How to write a test case
@@ -45,6 +52,28 @@ export type Case =
   | [boolean | typeof FIXME, Source, Command[], Expectation];
 
 export const cases: Record<string, Case> = {
+  "initializes cursors without overwriting existing selections": [
+    {
+      source: "ab c😊d ef",
+      initialSelection: {
+        ranges: [
+          { anchor: 2, head: 0 },
+          { anchor: 4, head: 4 },
+          { anchor: 8, head: 10 },
+        ],
+        main: 1,
+      },
+    },
+    [],
+    {
+      selection: [
+        [2, 0],
+        [6, 4],
+        [8, 10],
+      ],
+      main: 1,
+    },
+  ],
   "moves to line end": [["foo", "bar"], ["g", "l"], { selection: [3, 2] }],
   "moves to line end, back from linebreak": [
     ["foo", "bar"],
@@ -206,6 +235,11 @@ export const cases: Record<string, Case> = {
     ["hello", "whelloorld"],
   ],
   "paste from clipboard": ["", [{ copy: "foobar" }, "Space", "p"], "foobar"],
+  "preserves text when the system clipboard is unavailable": [
+    "abc",
+    [{ clipboardUnavailable: true }, "Space", "y", "Space", "p", "Space", "R"],
+    "abc",
+  ],
   "paste from clipboard, multiple selections": [
     ["hello", "world", "helix"],
     ["C", "C", "Space", "y", "g", "l", "Space", "p"],

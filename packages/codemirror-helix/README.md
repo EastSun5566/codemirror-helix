@@ -71,7 +71,7 @@ See the
 [CM6 playground](https://github.com/EastSun5566/codemirror-helix/blob/master/apps/demo-cm6/main.ts)
 for an example of a multi-editor setup.
 
-This CM6 package remains at version `0.6.0` and is not published from this fork.
+The CM6 npm package is published upstream.
 
 ## Contributing
 

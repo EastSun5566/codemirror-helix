@@ -3,6 +3,7 @@ import "codemirror/lib/codemirror.css";
 import "codemirror/mode/javascript/javascript.js";
 import "../src/style.css";
 import { helix, type HelixCm5Controller } from "../src/index";
+import type { InitialSelection } from "../../../test/fixtures/cm6-command-cases.ts";
 
 interface TestEditor {
   editor: CodeMirror.Editor;
@@ -22,10 +23,19 @@ Object.defineProperty(navigator, "clipboard", {
   },
 });
 
-function create(value = "one two\nthree") {
+function create(value = "one two\nthree", initialSelection?: InitialSelection) {
   const host = document.createElement("div");
   document.querySelector("#editors")!.append(host);
   const editor = CodeMirror(host, { value, lineNumbers: true, mode: "javascript" });
+  if (initialSelection) {
+    editor.setSelections(
+      initialSelection.ranges.map(({ anchor, head }) => ({
+        anchor: editor.posFromIndex(anchor),
+        head: editor.posFromIndex(head),
+      })),
+      initialSelection.main,
+    );
+  }
   const messages: string[] = [];
   const controller = helix(editor, {
     onStatus(event) {

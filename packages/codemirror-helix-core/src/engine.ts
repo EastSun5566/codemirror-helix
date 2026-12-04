@@ -342,8 +342,24 @@ export function createHelixEngine(
     setMode(enterInsert ? "insert" : "normal");
   }
 
+  function readClipboard(onRead: (value: string) => void) {
+    void adapter.readClipboard().then(
+      (value) => {
+        if (!destroyed) {
+          onRead(value);
+        }
+      },
+      () => {
+        if (!destroyed) {
+          status("Unable to read from the clipboard", "error");
+        }
+      },
+    );
+  }
+
   function paste(before: boolean) {
     const name = registerName();
+    const repetitions = count();
     const finish = (values: readonly string[]) => {
       if (values.length === 0) {
         return;
@@ -354,7 +370,7 @@ export function createHelixEngine(
         return {
           from: at,
           to: at,
-          insert: (values[index % values.length] ?? "").repeat(count()),
+          insert: (values[index % values.length] ?? "").repeat(repetitions),
         };
       });
       let offset = 0;
@@ -369,15 +385,10 @@ export function createHelixEngine(
       });
     };
     if (name === "+" || name === "*") {
-      void adapter.readClipboard().then(
-        (value) => {
-          const registered = state.registers[name];
-          finish(registered?.join("\n") === value ? registered : [value]);
-        },
-        () => {
-          status("Unable to read from the clipboard", "error");
-        },
-      );
+      readClipboard((value) => {
+        const registered = state.registers[name];
+        finish(registered?.join("\n") === value ? registered : [value]);
+      });
     } else {
       finish(state.registers[name] ?? state.registers[DEFAULT_REGISTER] ?? []);
     }
@@ -697,12 +708,13 @@ export function createHelixEngine(
 
   function replaceWithRegister() {
     const name = registerName();
+    const repetitions = count();
     const finish = (values: readonly string[]) => {
       if (values.length === 0) {
         return;
       }
       const changes = selectionChanges((_value, index) =>
-        (values[index % values.length] ?? "").repeat(count()),
+        (values[index % values.length] ?? "").repeat(repetitions),
       );
       adapter.applyChanges(changes);
       applySelections(
@@ -711,7 +723,7 @@ export function createHelixEngine(
       );
     };
     if (name === "+" || name === "*") {
-      void adapter.readClipboard().then((value) => finish([value]));
+      readClipboard((value) => finish([value]));
     } else {
       finish(state.registers[name] ?? state.registers[DEFAULT_REGISTER] ?? []);
     }

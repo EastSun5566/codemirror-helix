@@ -84,6 +84,44 @@ test("yank and paste use editor-local registers", () => {
   assert.equal(memory.document, "aabc");
 });
 
+for (const [key, expected] of [
+  ["p", "aXXXbc"],
+  ["R", "XXXbc"],
+]) {
+  test(`clipboard ${key} keeps its count while waiting for the read`, async () => {
+    const memory = memoryAdapter("abc");
+    const clipboard = Promise.withResolvers();
+    memory.adapter.readClipboard = () => clipboard.promise;
+    const engine = createHelixEngine(memory.adapter);
+
+    for (const input of ["3", '"', "+", key]) {
+      assert.equal(engine.handleKey(input), true);
+    }
+    assert.equal(memory.document, "abc");
+    clipboard.resolve("X");
+    await clipboard.promise;
+
+    assert.equal(memory.document, expected);
+  });
+
+  test(`clipboard ${key} leaves the editor untouched after destroy`, async () => {
+    const memory = memoryAdapter("abc");
+    const clipboard = Promise.withResolvers();
+    memory.adapter.readClipboard = () => clipboard.promise;
+    const engine = createHelixEngine(memory.adapter);
+    const initial = engine.snapshot().selections;
+
+    engine.handleKey("Space");
+    engine.handleKey(key);
+    engine.destroy();
+    clipboard.resolve("X");
+    await clipboard.promise;
+
+    assert.equal(memory.document, "abc");
+    assert.deepEqual(memory.selections, initial);
+  });
+}
+
 test("selects the document and delimiter contents with Helix match keys", () => {
   const memory = memoryAdapter("x(one)y");
   const engine = createHelixEngine(memory.adapter);

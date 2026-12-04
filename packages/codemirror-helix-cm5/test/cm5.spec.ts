@@ -1,10 +1,11 @@
 import portableCases from "../../../test/fixtures/portable-cases.json";
+import type { InitialSelection } from "../../../test/fixtures/cm6-command-cases.ts";
 
 declare global {
   interface Window {
     cm5Test: {
       reset(): void;
-      create(value?: string): number;
+      create(value?: string, initialSelection?: InitialSelection): number;
       key(index: number, value: string, modifiers?: KeyboardEventInit): void;
       value(index: number): string;
       mode(index: number): string;

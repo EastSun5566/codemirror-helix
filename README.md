@@ -24,8 +24,7 @@ npm install codemirror@5 codemirror-helix-cm5
 
 ## Packages
 
-- [`codemirror-helix`](./packages/codemirror-helix): CodeMirror 6 package, kept at
-  version `0.6.0` and not published from this fork.
+- [`codemirror-helix`](./packages/codemirror-helix): CodeMirror 6 package, published upstream.
 - [`codemirror-helix-core`](./packages/codemirror-helix-core): editor-independent
   shared engine.
 - [`codemirror-helix-cm5`](./packages/codemirror-helix-cm5): CodeMirror 5 adapter.

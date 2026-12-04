@@ -65,6 +65,13 @@ describe("codemirror-helix", () => {
           await browser.execute(
             `navigator.clipboard.writeText(${JSON.stringify(command.copy)})`,
           );
+        } else if ("clipboardUnavailable" in command) {
+          await browser.execute(() => {
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: undefined,
+            });
+          });
         } else {
           const lines = await browser.execute<number, []>("return lineWrap()");
           assert.equal(
@@ -128,15 +135,15 @@ async function wait(timeout: number) {
 }
 
 async function initEditor(source: Source) {
-  const [text, lang] =
+  const [text, lang, initialSelection] =
     typeof source === "string" || Array.isArray(source)
       ? [source, null]
-      : [source.source, source.lang];
+      : [source.source, source.lang, source.initialSelection];
 
   await expect($(".ready")).toBePresent();
 
   return browser.execute(
-    `return initEditor(${JSON.stringify(textToString(text))}, ${JSON.stringify(lang)})`,
+    `return initEditor(${JSON.stringify(textToString(text))}, ${JSON.stringify(lang ?? null)}, ${JSON.stringify(initialSelection)})`,
   );
 }
 
