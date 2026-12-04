@@ -21,12 +21,13 @@ jobs:
           registry-url: https://registry.npmjs.org
           cache: npm
       - name: Use an npm version that supports trusted publishing
-        run: npm install --global npm@11.5.1
+        run: npm install --global npm@11.21.1
       - run: npm ci
       - run: npm run lint
       - run: npm run build:lib
       - run: npm run test:core
       - run: npm run test:cm5
+      - run: npm run test:package
       - name: Validate synchronized versions and tag
         run: node .github/scripts/check-release.mjs "${GITHUB_REF_NAME}"
       - name: Confirm package names are not unexpectedly occupied
