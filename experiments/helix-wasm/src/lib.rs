@@ -1,4 +1,6 @@
 mod session;
+#[cfg(target_os = "wasi")]
+mod syntax;
 
 use std::{cell::RefCell, collections::BTreeMap};
 

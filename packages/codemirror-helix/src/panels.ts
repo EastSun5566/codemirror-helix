@@ -174,7 +174,7 @@ export class CommandPanel implements Panel {
     const input = this.createInput({
       onInput: request.onInput,
       onClose: (commit, value) => {
-        this.closeInput();
+        this.closeInput(true, false);
         if (commit) {
           request.onSubmit(value);
         } else {
@@ -651,16 +651,18 @@ export class CommandPanel implements Panel {
     });
   }
 
-  private closeInput(hide = true) {
+  private closeInput(hide = true, deferFocus = true) {
     this.inputContainer.removeChild(this.inputContainer.lastChild!);
 
     if (hide) {
       $style(this.inputContainer, { visibility: "hidden" });
     }
 
-    requestAnimationFrame(() => {
+    if (deferFocus) {
+      requestAnimationFrame(() => this.view.focus());
+    } else {
       this.view.focus();
-    });
+    }
   }
 }
 

@@ -24,6 +24,7 @@ export interface HelixSnapshot {
 
 export interface HelixConfig {
   "editor.default-yank-register"?: string;
+  "editor.language"?: string;
   "editor.line-number"?: "absolute" | "relative";
   [key: string]: unknown;
 }

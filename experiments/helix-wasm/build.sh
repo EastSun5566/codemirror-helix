@@ -15,10 +15,18 @@ if [ ! -d target/upstream ]; then
 fi
 
 test "$(git -C target/upstream rev-parse HEAD)" = "$revision"
-if git -C target/upstream apply --check "$(pwd)/browser-clock.patch" 2>/dev/null; then
-    git -C target/upstream apply "$(pwd)/browser-clock.patch"
-else
-    git -C target/upstream apply --reverse --check "$(pwd)/browser-clock.patch"
-fi
+for patch in browser-clock.patch browser-syntax.patch; do
+    if git -C target/upstream apply --check "$(pwd)/$patch" 2>/dev/null; then
+        git -C target/upstream apply "$(pwd)/$patch"
+    else
+        git -C target/upstream apply --reverse --check "$(pwd)/$patch"
+    fi
+done
 
-DISABLED_TS_BUILD=1 cargo build --locked --target wasm32-unknown-unknown --release "$@"
+target=wasm32-unknown-unknown
+if [ "${HELIX_WASM_SYNTAX:-}" = json ]; then
+    sh ./build-json.sh
+    target=wasm32-wasip1
+    export CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="-L native=$(pwd)/target/syntax -l static=helix_syntax"
+fi
+DISABLED_TS_BUILD=1 cargo build --locked --target "$target" --release "$@"

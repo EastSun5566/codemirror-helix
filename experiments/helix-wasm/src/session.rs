@@ -54,6 +54,8 @@ pub struct Init {
     #[serde(default)]
     default_register: Option<String>,
     line_comment: Option<String>,
+    #[cfg(target_os = "wasi")]
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -170,12 +172,16 @@ pub struct Session {
     match_prefix: Option<MatchPrefix>,
     last_search_register: String,
     line_comment: Option<String>,
+    #[cfg(target_os = "wasi")]
+    syntax: Option<crate::syntax::SyntaxSession>,
 }
 
 impl Session {
     pub fn new(init: Init) -> Result<Self, &'static str> {
         let doc = Rope::from_str(&init.text);
         let selection = decode_selection(&doc, init.selection)?;
+        #[cfg(target_os = "wasi")]
+        let syntax = crate::syntax::SyntaxSession::new(init.language.as_deref(), &doc);
         let mut session = Self {
             doc,
             selection,
@@ -194,6 +200,8 @@ impl Session {
             match_prefix: None,
             last_search_register: "/".into(),
             line_comment: init.line_comment,
+            #[cfg(target_os = "wasi")]
+            syntax,
         };
         session.normalize();
         Ok(session)
@@ -296,6 +304,12 @@ impl Session {
     fn apply(&mut self, transaction: &Transaction) -> Vec<Edit> {
         let before = self.doc.clone();
         assert!(transaction.apply(&mut self.doc));
+        #[cfg(target_os = "wasi")]
+        if let Some(syntax) = &mut self.syntax {
+            if !syntax.update(&before, &self.doc, transaction.changes()) {
+                self.syntax = None;
+            }
+        }
         self.selection = transaction
             .selection()
             .cloned()
@@ -559,6 +573,12 @@ impl Session {
                 }
             }
             "Alt-o" | "Alt-i" | "Alt-n" | "Alt-p" => {
+                #[cfg(target_os = "wasi")]
+                if let Some(syntax) = &mut self.syntax {
+                    self.selection = syntax.select(self.doc.slice(..), self.selection.clone(), key);
+                    self.normalize();
+                    return action;
+                }
                 action.message = Some("Syntax selection requires a Helix Tree-sitter grammar");
             }
             "y" | "d" | "c" | "Alt-d" | "Alt-c" => {

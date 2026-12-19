@@ -16,9 +16,9 @@ npx --no-install vite experiments/helix-wasm
 
 Try `2wd`, `wdp`, or `wdu` in either editor. The preview includes the motions,
 selection, edits, history, search and text objects covered by the parity suite.
-Syntax selection requires a Helix Tree-sitter grammar, which this preview build
-does not ship. Browser input, themes, UI and system clipboard access use
-CodeMirror and browser APIs.
+Syntax selection requires a Helix Tree-sitter grammar. The default build has no
+bundled grammar. Browser input, themes, UI and clipboard access use CodeMirror
+and browser APIs.
 
 ## Compare with native hx
 
@@ -39,3 +39,21 @@ CI=1 \
 With `hx 25.07.1` on PATH, `npm run test:wasm` can also run using observable
 terminal results. The native probe adds exact range, primary index and register
 comparison.
+
+## JSON syntax preview
+
+With Zig and the WASI Rust target installed, the optional build links the same
+[JSON grammar revision](https://github.com/tree-sitter/tree-sitter-json/tree/73076754005a460947cafe8e03a8cf5fa4fa2938)
+used by `hx 25.07.1`. Both editors run Helix's native syntax selection commands
+for JSON, including `Alt-o`, `Alt-i`, `Alt-n` and `Alt-p`.
+
+```sh
+rustup target add wasm32-wasip1
+export HELIX_WASM_SYNTAX=json
+npm run build:wasm
+sh experiments/helix-wasm/build-native.sh
+```
+
+Open the demo with `?language=json`, or pass `config: { "editor.language": "json" }`
+to either WASM binding. Use the native parity command above with
+`HELIX_WASM_SYNTAX=json` to include JSON cases. The grammar is MIT-licensed.

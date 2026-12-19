@@ -28,3 +28,9 @@ else
     git -C "$native" apply --reverse --check "$root/native-probe.patch"
 fi
 cargo +stable build --locked --manifest-path "$native/Cargo.toml" -p helix-term --bin hx
+
+if [ "${HELIX_WASM_SYNTAX:-}" = json ]; then
+    grammar="$root/target/syntax/json/src"
+    mkdir -p "$native/runtime/grammars"
+    cc -O2 -shared -fPIC -I "$grammar" "$grammar/parser.c" -o "$native/runtime/grammars/json.so"
+fi

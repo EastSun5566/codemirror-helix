@@ -298,6 +298,7 @@ dependencies = [
  "helix-stdx",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

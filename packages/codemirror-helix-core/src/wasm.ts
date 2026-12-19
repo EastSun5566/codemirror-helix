@@ -8,6 +8,7 @@ import type {
   HelixSelection,
   HelixSnapshot,
 } from "./types.js";
+import { browserWasi } from "./wasm-wasi.js";
 
 declare const runtimeBrand: unique symbol;
 
@@ -33,11 +34,18 @@ async function instantiate(source?: LoadHelixOptions["source"]): Promise<HelixRu
     source = await response.arrayBuffer();
   }
 
-  const imports = { helix_host: { helix_monotonic_millis: () => performance.now() } };
-  const instance =
-    source instanceof WebAssembly.Module
-      ? await WebAssembly.instantiate(source, imports)
-      : (await WebAssembly.instantiate(source, imports)).instance;
+  const module =
+    source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
+  const wasi = WebAssembly.Module.imports(module).some(
+    ({ module }) => module === "wasi_snapshot_preview1",
+  )
+    ? browserWasi()
+    : undefined;
+  const instance = await WebAssembly.instantiate(module, {
+    helix_host: { helix_monotonic_millis: () => performance.now() },
+    ...(wasi && { wasi_snapshot_preview1: wasi.imports }),
+  });
+  wasi?.initialize(instance);
   const wasm = instance.exports as {
     memory: WebAssembly.Memory;
     input_buffer(length: number): number;
@@ -180,6 +188,7 @@ export function createWasmEngine(
         registers,
         defaultRegister: options.config?.["editor.default-yank-register"],
         lineComment: options.config?.["language.line-comment"],
+        language: options.config?.["editor.language"],
       },
     }) as number;
   let id = open(

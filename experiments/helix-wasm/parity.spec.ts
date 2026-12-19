@@ -12,7 +12,7 @@ declare global {
     helixWasmPoc: {
       cm5: CodeMirror.Editor;
       cm6: EditorView;
-      reset(text: string, cursor: number, wrapWidth?: number): void;
+      reset(text: string, cursor: number, wrapWidth?: number, language?: string): void;
       readRegister(name: "cm5" | "cm6", register: string): readonly string[] | undefined;
       getMode(name: "cm5" | "cm6"): string | undefined;
     };
@@ -26,6 +26,7 @@ interface Fixture {
   register?: string;
   yank?: readonly string[];
   wrapWidth?: number;
+  language?: "json";
 }
 
 const words = "one two three\n";
@@ -68,6 +69,31 @@ const cases: Fixture[] = [
     wrapWidth: 24,
   },
 ];
+
+if (process.env.HELIX_WASM_SYNTAX === "json") {
+  const json = '{"key":[10,20,30],"nested":{"other":true}}\n';
+  const first = json.indexOf("10") + 1;
+  const middle = json.indexOf("20") + 1;
+  const last = json.indexOf("30") + 1;
+  cases.push(
+    { text: json, language: "json", start: [1, first], keys: ["Alt-o"] },
+    {
+      text: json,
+      language: "json",
+      start: [1, first],
+      keys: ["Alt-o", "Alt-o", "Alt-i"],
+    },
+    { text: json, language: "json", start: [1, middle], keys: ["Alt-o", "Alt-n"] },
+    { text: json, language: "json", start: [1, last], keys: ["Alt-o", "Alt-p"] },
+    { text: json, language: "json", start: [1, first], keys: ["d", "Alt-o"] },
+    {
+      text: json,
+      language: "json",
+      start: [1, first],
+      keys: ["%", "s", "0", "Enter", "Alt-;", "Alt-o"],
+    },
+  );
+}
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function offset(text: string, line: number, column: number) {
@@ -116,6 +142,9 @@ function nativeResult(fixture: Fixture, executable?: string) {
               ? "\x03"
               : key,
     );
+    if (fixture.language) {
+      keys.unshift(`:set-language ${fixture.language}\r`);
+    }
     const output = join(cwd, "probe.json");
     execFileSync(
       "expect",
@@ -239,14 +268,21 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
   });
 
   for (const fixture of cases) {
-    it(`matches hx for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(fixture.text)}`, async () => {
+    const language = fixture.language?.toUpperCase() ?? "text";
+    it(`matches hx ${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(fixture.text)}`, async () => {
       const expected = nativeResult(fixture, probe);
       await browser.execute(
-        (text, cursor, wrapWidth) =>
-          window.helixWasmPoc.reset(text, cursor, wrapWidth ?? undefined),
+        (text, cursor, wrapWidth, language) =>
+          window.helixWasmPoc.reset(
+            text,
+            cursor,
+            wrapWidth ?? undefined,
+            language ?? undefined,
+          ),
         fixture.text,
         offset(fixture.text, fixture.start[0], fixture.start[1]),
         fixture.wrapWidth ?? null,
+        fixture.language ?? null,
       );
 
       for (const editor of ["cm5", "cm6"] as const) {

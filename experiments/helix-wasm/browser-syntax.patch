@@ -1,0 +1,67 @@
+--- a/helix-core/src/lib.rs
++++ b/helix-core/src/lib.rs
+@@ -31,7 +31,7 @@
+ pub mod text_annotations;
+ pub mod textobject;
+ mod transaction;
+-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub mod uri;
+ pub mod wrap;
+ 
+@@ -73,7 +73,7 @@
+ pub use line_ending::{LineEnding, NATIVE_LINE_ENDING};
+ pub use transaction::{Assoc, Change, ChangeSet, Deletion, Operation, Transaction};
+ 
+-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++#[cfg(not(target_arch = "wasm32"))]
+ pub use uri::Uri;
+ 
+ pub use tree_house::Language;
+--- a/helix-core/src/syntax.rs
++++ b/helix-core/src/syntax.rs
+@@ -188,10 +188,21 @@
+     });
+ }
+ 
++#[cfg(not(target_os = "wasi"))]
+ pub fn read_query(lang: &str, query_filename: &str) -> String {
+     tree_house::read_query(lang, |language| {
+         helix_loader::grammar::load_runtime_file(language, query_filename).unwrap_or_default()
+     })
++}
++
++#[cfg(target_os = "wasi")]
++pub fn read_query(lang: &str, query_filename: &str) -> String {
++    match (lang, query_filename) {
++        ("json", "highlights.scm") => include_str!("../../runtime/queries/json/highlights.scm"),
++        ("json", "indents.scm") => include_str!("../../runtime/queries/json/indents.scm"),
++        ("json", "textobjects.scm") => include_str!("../../runtime/queries/json/textobjects.scm"),
++        _ => "",
++    }.into()
+ }
+ 
+ #[derive(Debug, Default)]
+--- a/helix-loader/src/grammar.rs
++++ b/helix-loader/src/grammar.rs
+@@ -60,9 +60,18 @@
+ const BUILD_TARGET: &str = env!("BUILD_TARGET");
+ const REMOTE_NAME: &str = "origin";
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
++pub fn get_language(_name: &str) -> Result<Option<Grammar>> {
++    Ok(None)
++}
++
++#[cfg(target_os = "wasi")]
+ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
+-    unimplemented!()
++    if name == "json" {
++        Ok(Some(unsafe { Grammar::new(name, Path::new(name)) }?))
++    } else {
++        Ok(None)
++    }
+ }
+ 
+ #[cfg(not(target_arch = "wasm32"))]

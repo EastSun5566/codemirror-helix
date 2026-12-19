@@ -15,16 +15,18 @@ async function start() {
   let controller: ReturnType<typeof cm5Helix> | undefined;
   let cm6: EditorView | undefined;
 
-  function reset(text: string, cursor: number, wrapWidth?: number) {
+  function reset(text: string, cursor: number, wrapWidth?: number, language?: string) {
     controller?.destroy();
     cm5.setOption("lineWrapping", wrapWidth !== undefined);
-    const config =
-      wrapWidth === undefined
+    const config = {
+      "editor.language": language,
+      ...(wrapWidth === undefined
         ? {}
         : {
             "editor.text-width": wrapWidth,
             "editor.soft-wrap.wrap-at-text-width": true,
-          };
+          }),
+    };
     cm5.setValue(text);
     cm5.setCursor(cm5.posFromIndex(cursor));
     controller = cm5Helix(cm5, { runtime, config });
@@ -40,7 +42,12 @@ async function start() {
     });
   }
 
-  reset("move to     test\n", 5);
+  if (new URLSearchParams(location.search).get("language") === "json") {
+    const json = '{"key": [1, 2], "other": true}\n';
+    reset(json, json.indexOf("1"), undefined, "json");
+  } else {
+    reset("move to     test\n", 5);
+  }
   return {
     cm5,
     get cm6() {
