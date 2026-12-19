@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -10,7 +10,11 @@ const consumerDirectory = join(temporary, "consumer");
 
 mkdirSync(packageDirectory);
 cpSync(join(root, "test/consumer"), consumerDirectory, { recursive: true });
-for (const workspace of ["codemirror-helix-core", "codemirror-helix-cm5"]) {
+for (const workspace of [
+  "codemirror-helix-core",
+  "codemirror-helix-cm5",
+  "codemirror-helix-cm6",
+]) {
   execFileSync(
     "npm",
     ["pack", join(root, "packages", workspace), "--pack-destination", packageDirectory],
@@ -45,4 +49,17 @@ const css = join(consumerDirectory, "node_modules/codemirror-helix-cm5/dist/styl
 if (!existsSync(css)) {
   throw new Error("Published package is missing the style.css export");
 }
-console.log(`Fresh consumer verified in ${temporary}`);
+execFileSync("node", ["verify-wasm.mjs"], { cwd: consumerDirectory, stdio: "inherit" });
+execFileSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build"], {
+  cwd: consumerDirectory,
+  stdio: "inherit",
+});
+if (
+  !readdirSync(join(consumerDirectory, "dist", "assets")).some((asset) =>
+    asset.endsWith(".wasm"),
+  )
+) {
+  throw new Error("The browser consumer did not emit the Helix WASM asset");
+}
+console.log("Fresh consumer verified for CM5, CM6, CSS and Helix WASM");
+rmSync(temporary, { recursive: true, force: true });

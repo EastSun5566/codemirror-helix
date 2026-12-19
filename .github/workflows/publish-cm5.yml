@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "cm5-v*"
+      - "wasm-v*-alpha.*"
 
 permissions:
   contents: read
@@ -23,16 +24,29 @@ jobs:
       - name: Use an npm version that supports trusted publishing
         run: npm install --global npm@11.21.1
       - run: npm ci
+      - if: startsWith(github.ref_name, 'wasm-v')
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y expect
+          sh experiments/helix-wasm/build.sh
+          sh experiments/helix-wasm/build-native.sh
       - run: npm run lint
       - run: npm run build:lib
       - run: npm run test:core
       - run: npm run test:cm5
+      - if: startsWith(github.ref_name, 'wasm-v')
+        run: npm run test:wasm
+        env:
+          HELIX_PARITY_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native/target/debug/hx
+          HELIX_SMOKE_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native-hx
+          HELIX_RUNTIME: ${{ github.workspace }}/experiments/helix-wasm/target/native/runtime
       - run: npm run test:package
       - name: Validate synchronized versions and tag
         run: node .github/scripts/check-release.mjs "${GITHUB_REF_NAME}"
       - name: Confirm package names are not unexpectedly occupied
-        run: node .github/scripts/check-package-owners.mjs
-      - name: Publish core and CM5 adapter with provenance
+        run: node .github/scripts/check-package-owners.mjs "${GITHUB_REF_NAME}"
+      - name: Publish bindings with provenance
         run: |
           VERSION=$(node -p "require('./packages/codemirror-helix-cm5/package.json').version")
           if [[ "$VERSION" == *-* ]]; then
@@ -42,3 +56,6 @@ jobs:
           fi
           npm publish --workspace=codemirror-helix-core --access public --provenance --tag "$DIST_TAG"
           npm publish --workspace=codemirror-helix-cm5 --access public --provenance --tag "$DIST_TAG"
+          if [[ "$GITHUB_REF_NAME" == wasm-v* ]]; then
+            npm publish --workspace=@eastsun5566/codemirror-helix-cm6 --access public --provenance --tag alpha
+          fi
