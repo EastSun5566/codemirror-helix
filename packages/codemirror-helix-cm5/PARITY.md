@@ -15,3 +15,12 @@ CodeMirror 5 has no Lezer syntax tree, so these commands are unsupported:
 
 They do not change the document or selection and report an unsupported status. Bracket
 matching uses text scanning; comments use CodeMirror 5's comment addon.
+
+## WASM preview
+
+The `/wasm` entry uses the native `hx 25.07.1` behavior contract shared with the
+CM6 preview. Native differential tests cover word motions, counts, directional
+multi-selections, registers, paste, undo/redo, insert/append, search, and common
+text objects. The browser adapters handle editor UI and system clipboard access.
+The four syntax-tree keys above report that a Helix grammar is required. See the
+[preview test setup](../../experiments/helix-wasm/README.md).

@@ -1,0 +1,40 @@
+{
+  "name": "@eastsun5566/codemirror-helix-cm6",
+  "version": "0.2.0-alpha.1",
+  "type": "module",
+  "license": "MPL-2.0",
+  "author": "Michael Wang",
+  "contributors": [
+    "Roberto Vidal"
+  ],
+  "description": "Helix Rust/WASM bindings for CodeMirror 6",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/wasm.d.ts",
+      "import": "./dist/wasm.js"
+    }
+  },
+  "scripts": {
+    "build": "sh ./build.sh"
+  },
+  "dependencies": {
+    "codemirror-helix-core": "0.2.0-alpha.1"
+  },
+  "peerDependencies": {
+    "@codemirror/commands": "^6.0.0",
+    "@codemirror/language": "^6.0.0",
+    "@codemirror/search": "^6.2.0",
+    "@codemirror/state": "^6.6.0",
+    "@codemirror/view": "^6.22.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EastSun5566/codemirror-helix.git",
+    "directory": "packages/codemirror-helix-cm6"
+  }
+}

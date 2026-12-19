@@ -29,3 +29,15 @@ controller.destroy();
 Requires CodeMirror `>=5.65.0 <6`. Import both CSS files shown above. See the
 [CM5 parity notes](https://github.com/EastSun5566/codemirror-helix/blob/master/packages/codemirror-helix-cm5/PARITY.md)
 for the syntax-tree limitation.
+
+## WASM preview
+
+```ts
+import { helix, loadHelix } from "codemirror-helix-cm5/wasm";
+
+const runtime = await loadHelix();
+const controller = helix(editor, { runtime });
+```
+
+Preview sessions restore compatible snapshot state and start fresh undo history.
+See the [preview parity notes](./PARITY.md#wasm-preview) for supported behavior.

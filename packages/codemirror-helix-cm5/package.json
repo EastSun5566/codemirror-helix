@@ -1,6 +1,6 @@
 {
   "name": "codemirror-helix-cm5",
-  "version": "0.1.2",
+  "version": "0.2.0-alpha.1",
   "type": "module",
   "license": "MPL-2.0",
   "author": "Michael Wang",
@@ -33,14 +33,18 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./style.css": "./dist/style.css"
+    "./style.css": "./dist/style.css",
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "import": "./dist/wasm.js"
+    }
   },
   "sideEffects": [
     "./dist/style.css",
     "codemirror/addon/comment/comment.js"
   ],
   "dependencies": {
-    "codemirror-helix-core": "0.1.2"
+    "codemirror-helix-core": "0.2.0-alpha.1"
   },
   "peerDependencies": {
     "codemirror": ">=5.65.0 <6"

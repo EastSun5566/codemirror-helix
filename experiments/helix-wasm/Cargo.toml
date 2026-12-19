@@ -1,0 +1,24 @@
+[package]
+name = "helix-wasm-poc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+helix-core = { path = "target/upstream/helix-core" }
+helix-stdx = { path = "target/upstream/helix-stdx" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Word motions and edits do not need Helix's native runtime lookups.
+[patch.crates-io]
+home = { path = "browser-shims/home" }
+libloading = { path = "browser-shims/libloading" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

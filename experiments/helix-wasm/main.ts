@@ -1,0 +1,74 @@
+import CodeMirror from "codemirror";
+import "codemirror/lib/codemirror.css";
+import "codemirror-helix-cm5/style.css";
+import { EditorView } from "@codemirror/view";
+import { EditorSelection } from "@codemirror/state";
+import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5/wasm";
+import { helix as cm6Helix, readRegister } from "@eastsun5566/codemirror-helix-cm6";
+
+async function start() {
+  const runtime = await loadHelix();
+  const cm5Host = document.querySelector<HTMLElement>("#cm5")!;
+  const cm6Host = document.querySelector<HTMLElement>("#cm6")!;
+  const cm5 = CodeMirror(cm5Host);
+  cm5.setSize(null, 110);
+  let controller: ReturnType<typeof cm5Helix> | undefined;
+  let cm6: EditorView | undefined;
+
+  function reset(text: string, cursor: number, wrapWidth?: number) {
+    controller?.destroy();
+    cm5.setOption("lineWrapping", wrapWidth !== undefined);
+    const config =
+      wrapWidth === undefined
+        ? {}
+        : {
+            "editor.text-width": wrapWidth,
+            "editor.soft-wrap.wrap-at-text-width": true,
+          };
+    cm5.setValue(text);
+    cm5.setCursor(cm5.posFromIndex(cursor));
+    controller = cm5Helix(cm5, { runtime, config });
+    cm6?.destroy();
+    cm6 = new EditorView({
+      doc: text,
+      selection: EditorSelection.cursor(cursor),
+      parent: cm6Host,
+      extensions: [
+        cm6Helix({ runtime, config }),
+        ...(wrapWidth ? [EditorView.lineWrapping] : []),
+      ],
+    });
+  }
+
+  reset("move to     test\n", 5);
+  return {
+    cm5,
+    get cm6() {
+      return cm6!;
+    },
+    reset,
+    getMode(name: "cm5" | "cm6") {
+      if (name === "cm5") {
+        return controller?.getMode();
+      }
+      const status = cm6Host.querySelector(".cm-hx-status-panel span")?.textContent;
+      return status === "INS" ? "insert" : status === "SEL" ? "select" : "normal";
+    },
+    readRegister(name: "cm5" | "cm6", register: string) {
+      return name === "cm5"
+        ? controller!.readRegister(register)
+        : readRegister(cm6!.state, register)?.map((value) => value.toString());
+    },
+  };
+}
+
+const status = document.querySelector<HTMLElement>("#status")!;
+void start().then(
+  (editors) => {
+    Object.assign(window, { helixWasmPoc: editors });
+    status.textContent = "Helix WASM ready";
+  },
+  (error: unknown) => {
+    status.textContent = `Could not load Helix WASM: ${String(error)}`;
+  },
+);

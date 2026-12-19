@@ -7,6 +7,8 @@ import {
   type HelixConfig,
   type HelixEditorAdapter,
   type HelixExternalCommand,
+  type HelixEngineOptions,
+  type HelixEngine,
   type HelixMode,
   type HelixPromptRequest,
   type HelixSelection,
@@ -14,6 +16,7 @@ import {
   type HelixStatusEvent,
   previousGraphemeBreak,
 } from "codemirror-helix-core";
+import { normalizeHelixKey } from "codemirror-helix-core/wasm";
 
 export type {
   HelixCommandDefinition,
@@ -46,30 +49,6 @@ export interface HelixCm5Controller {
 }
 
 const directEditOrigins = new Set(["+input", "+delete", "paste", "cut"]);
-
-function normalizeKey(event: KeyboardEvent): string {
-  let key = event.key;
-  if (key === " ") {
-    key = "Space";
-  }
-  if (key === "Esc") {
-    key = "Escape";
-  }
-  const modifiers: string[] = [];
-  if (event.ctrlKey) {
-    modifiers.push("Ctrl");
-  }
-  if (event.altKey) {
-    modifiers.push("Alt");
-  }
-  if (event.metaKey) {
-    modifiers.push("Meta");
-  }
-  if (event.shiftKey && key.length > 1) {
-    modifiers.push("Shift");
-  }
-  return modifiers.length > 0 ? `${modifiers.join("-")}-${key}` : key;
-}
 
 function createPanel(editor: CodeMirror.Editor) {
   const wrapper = editor.getWrapperElement();
@@ -151,6 +130,20 @@ export function helix(
   editor: CodeMirror.Editor,
   options: HelixCm5Options = {},
 ): HelixCm5Controller {
+  return attachHelix(editor, options, createHelixEngine);
+}
+
+/** @internal */
+interface Cm5EditorAdapter extends HelixEditorAdapter {
+  applyChanges(changes: readonly HelixChange[], origin?: string): void;
+}
+
+/** @internal */
+export function attachHelix(
+  editor: CodeMirror.Editor,
+  options: HelixCm5Options,
+  createEngine: (adapter: Cm5EditorAdapter, options: HelixEngineOptions) => HelixEngine,
+): HelixCm5Controller {
   const wrapper = editor.getWrapperElement();
   const originalTheme = editor.getOption("theme");
   const originalSelectionsMayTouch = editor.getOption("selectionsMayTouch");
@@ -172,7 +165,7 @@ export function helix(
     }
   }
 
-  const adapter: HelixEditorAdapter = {
+  const adapter: Cm5EditorAdapter = {
     getDocument: () => editor.getValue(),
     getSelections: () =>
       editor.listSelections().map((selection) => ({
@@ -205,7 +198,7 @@ export function helix(
         Math.max(0, Math.min(selections.length - 1, mainIndex)),
       );
     },
-    applyChanges(changes: readonly HelixChange[]) {
+    applyChanges(changes, origin = "+helix") {
       mutate(() => {
         editor.operation(() => {
           for (const change of [...changes].sort((a, b) => b.from - a.from)) {
@@ -213,7 +206,7 @@ export function helix(
               change.insert,
               editor.posFromIndex(change.from),
               editor.posFromIndex(change.to),
-              "+helix",
+              origin,
             );
           }
         });
@@ -314,7 +307,7 @@ export function helix(
     setHistory: (history) => editor.setHistory(history),
   };
 
-  const engine = createHelixEngine(adapter, {
+  const engine = createEngine(adapter, {
     config: options.config,
     init: options.init,
     globalInit: options.globalInit,
@@ -345,11 +338,12 @@ export function helix(
     if (
       destroyed ||
       event.defaultPrevented ||
+      event.isComposing ||
       panel.element.contains(event.target as Node)
     ) {
       return;
     }
-    const handled = engine.handleKey(normalizeKey(event));
+    const handled = engine.handleKey(normalizeHelixKey(event));
     if (handled || engine.getMode() !== "insert") {
       event.preventDefault();
       event.stopPropagation();

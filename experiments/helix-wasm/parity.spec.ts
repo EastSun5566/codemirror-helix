@@ -1,0 +1,321 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Key } from "webdriverio";
+import type CodeMirror from "codemirror";
+import type { EditorView } from "@codemirror/view";
+
+declare global {
+  interface Window {
+    helixWasmPoc: {
+      cm5: CodeMirror.Editor;
+      cm6: EditorView;
+      reset(text: string, cursor: number, wrapWidth?: number): void;
+      readRegister(name: "cm5" | "cm6", register: string): readonly string[] | undefined;
+      getMode(name: "cm5" | "cm6"): string | undefined;
+    };
+  }
+}
+
+interface Fixture {
+  text: string;
+  start: readonly [number, number];
+  keys: string | readonly string[];
+  register?: string;
+  yank?: readonly string[];
+  wrapWidth?: number;
+}
+
+const words = "one two three\n";
+const cases: Fixture[] = [
+  { text: "move to     test\n", start: [1, 6], keys: "w" },
+  { text: "move to     test\n", start: [1, 13], keys: "b" },
+  { text: "move to     test\n", start: [1, 6], keys: "wd" },
+  { text: "one two\n", start: [1, 1], keys: "wd" },
+  { text: words, start: [1, 1], keys: "2wd", yank: ["two "] },
+  { text: words, start: [1, 1], keys: "wdp", yank: ["one "] },
+  { text: words, start: [1, 1], keys: "wdu", yank: ["one "] },
+  { text: words, start: [1, 1], keys: "wduU" },
+  { text: words, start: [1, 1], keys: 'w"ad"aP', register: "a", yank: ["one "] },
+  { text: words, start: [1, 5], keys: "e" },
+  { text: "🙂one\ntwo", start: [2, 1], keys: "wd" },
+  { text: "hi 🙂test\nnext\n", start: [1, 4], keys: "w" },
+  { text: "hi 🙂test\nnext\n", start: [1, 4], keys: "wd" },
+  { text: "hi 🙂test\nnext\n", start: [2, 1], keys: "b" },
+  { text: "one two\nfour five\n", start: [1, 1], keys: ["%", "Alt-s", "Alt-;"] },
+  {
+    text: "one two\nfour five\n",
+    start: [1, 1],
+    keys: ["%", "Alt-s", "Alt-;", "d"],
+    yank: ["one two", "four five"],
+  },
+  { text: words, start: [1, 1], keys: ["i", "Z", "Escape"] },
+  { text: words, start: [1, 1], keys: ["i", "Z", "Escape", "u"] },
+  { text: words, start: [1, 1], keys: ["a", "Z", "Escape"] },
+  { text: words, start: [1, 5], keys: "miw" },
+  { text: "(one) two\n", start: [1, 1], keys: "mm" },
+  { text: words, start: [1, 1], keys: ["%", "s", "t", "w", "o", "Enter"] },
+  { text: words, start: [1, 1], keys: ["/", "t", "w", "o", "Enter"] },
+  { text: "one two three\nfour five\n", start: [1, 2], keys: "j" },
+  { text: words, start: [1, 1], keys: ["Ctrl-c"] },
+  { text: words, start: [1, 1], keys: ["Alt-o"] },
+  {
+    text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
+    start: [1, 2],
+    keys: "jjk",
+    wrapWidth: 24,
+  },
+];
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function offset(text: string, line: number, column: number) {
+  const lines = text.split("\n");
+  const lineStart = lines
+    .slice(0, line - 1)
+    .reduce((sum, value) => sum + value.length + 1, 0);
+  const lineText = lines[line - 1];
+  return (
+    lineStart + ([...graphemes.segment(lineText)][column - 1]?.index ?? lineText.length)
+  );
+}
+
+type Selection = { anchor: number; head: number };
+interface ProbeResult {
+  doc: string;
+  selections: Selection[];
+  mainIndex: number;
+  mode: string;
+  register: string[] | null;
+}
+
+const probe = process.env.HELIX_PARITY_HX;
+const smoke = process.env.HELIX_SMOKE_HX ?? "hx";
+
+function nativeResult(fixture: Fixture, executable?: string) {
+  const cwd = mkdtempSync(join(tmpdir(), "helix-wasm-parity-"));
+  try {
+    writeFileSync(join(cwd, "input.txt"), fixture.text);
+    const wrapping =
+      fixture.wrapWidth === undefined
+        ? ""
+        : `text-width = ${fixture.wrapWidth}\n[editor.soft-wrap]\nenable = true\nwrap-at-text-width = true\n`;
+    writeFileSync(
+      join(cwd, "hx.toml"),
+      "[editor]\ninsert-final-newline = false\nauto-format = false\n" + wrapping,
+    );
+    const keys = [...fixture.keys].map((key) =>
+      key === "Escape"
+        ? "\x1b"
+        : key === "Enter"
+          ? "\r"
+          : key.startsWith("Alt-")
+            ? "\x1b" + key.slice(4)
+            : key === "Ctrl-c"
+              ? "\x03"
+              : key,
+    );
+    const output = join(cwd, "probe.json");
+    execFileSync(
+      "expect",
+      [
+        fileURLToPath(new URL("./native-hx.exp", import.meta.url)),
+        executable ?? smoke,
+        `input.txt:${fixture.start.join(":")}`,
+        fixture.register ?? '"',
+        ...keys,
+      ],
+      {
+        cwd,
+        timeout: 15000,
+        env: {
+          ...process.env,
+          XDG_CONFIG_HOME: cwd,
+          XDG_CACHE_HOME: cwd,
+          ...(executable && { HELIX_PARITY_OUTPUT: output }),
+        },
+      },
+    );
+    if (executable) {
+      return JSON.parse(readFileSync(output, "utf8")) as ProbeResult;
+    }
+    const doc = readFileSync(join(cwd, "input.txt"), "utf8");
+    const oracle = readFileSync(join(cwd, "oracle.txt"), "utf8")
+      .split("\x1e")
+      .filter(Boolean);
+    const headerEnd = oracle[0].indexOf("\n");
+    const [line, column] = oracle[0].slice(0, headerEnd).split(/\s+/).map(Number);
+    return {
+      doc,
+      fragments: oracle.map((part) => part.slice(part.indexOf("\n") + 1)),
+      cursor: offset(doc, line, column),
+    };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+async function press(key: string) {
+  if (key.startsWith("Alt-") || key.startsWith("Ctrl-")) {
+    const [modifier, character] = key.split("-");
+    const special = modifier === "Alt" ? Key.Alt : Key.Control;
+    await browser
+      .action("key")
+      .down(special)
+      .down(character)
+      .up(character)
+      .up(special)
+      .perform();
+  } else {
+    await browser.keys(key === "Escape" ? Key.Escape : key === "Enter" ? Key.Enter : key);
+  }
+}
+
+describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
+  before(async () => {
+    for (const executable of [smoke, probe].filter((path) => path !== undefined)) {
+      const version = execFileSync(executable, ["--version"], { encoding: "utf8" });
+      expect(version).toContain("25.07.1 (a05c151b)");
+    }
+    await browser.url("/");
+    await expect($("#status")).toHaveText("Helix WASM ready");
+  });
+
+  it("checks the unmodified native release's count semantics", () => {
+    expect(nativeResult({ text: words, start: [1, 1], keys: "2wd" })).toEqual({
+      doc: "one three\n",
+      cursor: 4,
+      fragments: ["t"],
+    });
+  });
+
+  it("groups composition edits into one Rust undo without intercepting composing keys", async () => {
+    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    for (const name of ["cm5", "cm6"] as const) {
+      await browser.execute((name) => window.helixWasmPoc[name].focus(), name);
+      await press("i");
+      await browser.execute((name) => {
+        const { cm5, cm6 } = window.helixWasmPoc;
+        const input = name === "cm5" ? cm5.getInputField() : cm6.contentDOM;
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            isComposing: true,
+            bubbles: true,
+          }),
+        );
+        if (name === "cm5") {
+          cm5.operation(() => {
+            cm5.replaceRange("n", { line: 0, ch: 0 }, undefined, "+input");
+            cm5.replaceRange("你", { line: 0, ch: 0 }, { line: 0, ch: 1 }, "+input");
+          });
+        } else {
+          cm6.dispatch({
+            changes: { from: 0, insert: "n" },
+            userEvent: "input.type.compose",
+          });
+          cm6.dispatch({
+            changes: { from: 0, to: 1, insert: "你" },
+            userEvent: "input.type.compose",
+          });
+        }
+        input.dispatchEvent(
+          new CompositionEvent("compositionend", { bubbles: true, data: "你" }),
+        );
+      }, name);
+      expect(
+        await browser.execute((name) => window.helixWasmPoc.getMode(name), name),
+      ).toEqual("insert");
+      await press("Escape");
+      await press("u");
+      const doc = await browser.execute((name) => {
+        const { cm5, cm6 } = window.helixWasmPoc;
+        return name === "cm5" ? cm5.getValue() : cm6.state.doc.toString();
+      }, name);
+      expect(doc).toEqual("one two\n");
+    }
+  });
+
+  for (const fixture of cases) {
+    it(`matches hx for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(fixture.text)}`, async () => {
+      const expected = nativeResult(fixture, probe);
+      await browser.execute(
+        (text, cursor, wrapWidth) =>
+          window.helixWasmPoc.reset(text, cursor, wrapWidth ?? undefined),
+        fixture.text,
+        offset(fixture.text, fixture.start[0], fixture.start[1]),
+        fixture.wrapWidth ?? null,
+      );
+
+      for (const editor of ["cm5", "cm6"] as const) {
+        await browser.execute((name) => window.helixWasmPoc[name].focus(), editor);
+        for (const key of fixture.keys) {
+          await press(key);
+        }
+        const result = await browser.execute(
+          (name, register) => {
+            const demo = window.helixWasmPoc;
+            const { cm5, cm6 } = demo;
+            const state =
+              name === "cm5"
+                ? {
+                    doc: cm5.getValue(),
+                    selections: cm5.listSelections().map((range) => ({
+                      anchor: cm5.indexFromPos(range.anchor),
+                      head: cm5.indexFromPos(range.head),
+                    })),
+                    main: {
+                      anchor: cm5.indexFromPos(cm5.getCursor("anchor")),
+                      head: cm5.indexFromPos(cm5.getCursor("head")),
+                    },
+                  }
+                : {
+                    doc: cm6.state.doc.toString(),
+                    selections: cm6.state.selection.ranges.map(({ anchor, head }) => ({
+                      anchor,
+                      head,
+                    })),
+                    main: cm6.state.selection.main,
+                  };
+            return {
+              doc: state.doc,
+              selections: state.selections,
+              mainIndex: state.selections.findIndex(
+                ({ anchor, head }) =>
+                  state.main.anchor === anchor && state.main.head === head,
+              ),
+              mode: demo.getMode(name) ?? "unknown",
+              register: demo.readRegister(name, register) ?? null,
+            };
+          },
+          editor,
+          fixture.register ?? '"',
+        );
+
+        if ("selections" in expected) {
+          expect(result).toEqual(expected);
+        } else {
+          const { doc, selections, mainIndex, mode, register } = result;
+          const { anchor, head } = selections[mainIndex];
+          const cursor =
+            head > anchor
+              ? anchor + [...graphemes.segment(doc.slice(anchor, head))].at(-1)!.index
+              : head;
+          expect({
+            doc,
+            fragments: selections.map(({ anchor, head }) =>
+              doc.slice(Math.min(anchor, head), Math.max(anchor, head)),
+            ),
+            cursor,
+          }).toEqual(expected);
+          expect(mode).toEqual("normal");
+          if (fixture.yank) {
+            expect(register).toEqual(fixture.yank);
+          }
+        }
+      }
+    });
+  }
+});

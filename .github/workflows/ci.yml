@@ -32,11 +32,20 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: rustup target add wasm32-unknown-unknown
+      - run: sudo apt-get update && sudo apt-get install -y expect
+      - run: sh experiments/helix-wasm/build.sh
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:core
       - run: npm run test:cm5
       - run: npm run test:cm6
+      - run: sh experiments/helix-wasm/build-native.sh
+      - run: npm run test:wasm
+        env:
+          HELIX_PARITY_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native/target/debug/hx
+          HELIX_SMOKE_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native-hx
+          HELIX_RUNTIME: ${{ github.workspace }}/experiments/helix-wasm/target/native/runtime
       - run: npm run pack:check
       - run: npm run test:package

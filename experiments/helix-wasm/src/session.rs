@@ -1,0 +1,922 @@
+use std::collections::BTreeMap;
+
+use helix_core::{
+    Range, Rope, RopeSlice, Selection, Transaction, graphemes,
+    history::{History, State},
+    movement::{self, Direction, Movement},
+    textobject::{self, TextObject},
+};
+use helix_stdx::rope::{self, RopeSliceExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+type Registers = BTreeMap<String, Vec<String>>;
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Normal,
+    Select,
+    Insert,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selections {
+    selections: Vec<Offsets>,
+    main_index: usize,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Offsets {
+    anchor: usize,
+    head: usize,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Edit {
+    from: usize,
+    to: usize,
+    insert: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Init {
+    text: String,
+    #[serde(flatten)]
+    selection: Selections,
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default)]
+    registers: Registers,
+    #[serde(default)]
+    default_register: Option<String>,
+    line_comment: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Request {
+    State,
+    Registers {
+        registers: Registers,
+    },
+    Reset,
+    Select {
+        #[serde(flatten)]
+        selection: Selections,
+    },
+    Edit {
+        batches: Vec<Vec<Edit>>,
+        #[serde(flatten)]
+        selection: Selections,
+    },
+    Key {
+        key: String,
+        viewport: Option<Viewport>,
+    },
+    Prompt {
+        phase: PromptPhase,
+        text: String,
+    },
+    Clipboard {
+        token: u32,
+        text: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Effect {
+    ReadClipboard { token: u32 },
+    WriteClipboard { text: String },
+    Prompt { kind: PromptKind },
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Action {
+    handled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    registers_changed: bool,
+    changes: Vec<Edit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effect: Option<Effect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum PromptKind {
+    Search,
+    BackwardSearch,
+    SelectionSearch,
+    SplitSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptPhase {
+    Update,
+    Submit,
+    Cancel,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Viewport {
+    columns: u16,
+    tab_width: u16,
+    wrap: bool,
+    wrap_at_text_width: bool,
+}
+
+struct PendingPrompt {
+    kind: PromptKind,
+    selection: Selection,
+    register: String,
+}
+
+enum MatchPrefix {
+    Start(usize),
+    Object(TextObject, usize),
+}
+
+struct PendingPaste {
+    token: u32,
+    after: bool,
+    count: usize,
+    mode: Mode,
+}
+
+pub struct Session {
+    doc: Rope,
+    selection: Selection,
+    mode: Mode,
+    count: Option<usize>,
+    awaiting_register: bool,
+    register: Option<String>,
+    default_register: String,
+    registers: Registers,
+    history: History,
+    pending_history: Option<(State, Transaction)>,
+    appending: bool,
+    next_paste: u32,
+    pending_paste: Option<PendingPaste>,
+    pending_prompt: Option<PendingPrompt>,
+    match_prefix: Option<MatchPrefix>,
+    last_search_register: String,
+    line_comment: Option<String>,
+}
+
+impl Session {
+    pub fn new(init: Init) -> Result<Self, &'static str> {
+        let doc = Rope::from_str(&init.text);
+        let selection = decode_selection(&doc, init.selection)?;
+        let mut session = Self {
+            doc,
+            selection,
+            mode: init.mode,
+            count: None,
+            awaiting_register: false,
+            register: None,
+            default_register: init.default_register.unwrap_or_else(|| "\"".into()),
+            registers: init.registers,
+            history: History::default(),
+            pending_history: None,
+            appending: false,
+            next_paste: 0,
+            pending_paste: None,
+            pending_prompt: None,
+            match_prefix: None,
+            last_search_register: "/".into(),
+            line_comment: init.line_comment,
+        };
+        session.normalize();
+        Ok(session)
+    }
+
+    pub fn receive(&mut self, request: Request) -> Result<Value, &'static str> {
+        let action = match request {
+            Request::State => {
+                return Ok(json!({"mode": self.mode, "registers": self.registers,
+                                 "selection": self.encode_selection()}));
+            }
+            Request::Registers { registers } => {
+                self.registers = registers;
+                Action::default()
+            }
+            Request::Reset => {
+                self.pending_paste = None;
+                self.count = None;
+                self.register = None;
+                self.awaiting_register = false;
+                self.match_prefix = None;
+                self.pending_prompt = None;
+                self.normal_mode();
+                Action::default()
+            }
+            Request::Select { selection } => {
+                let selection = decode_selection(&self.doc, selection)?;
+                self.pending_paste = None;
+                self.selection = selection;
+                self.normalize();
+                Action::default()
+            }
+            Request::Edit { batches, selection } => {
+                let mut next = self.doc.clone();
+                let mut transaction: Option<Transaction> = None;
+                for changes in batches {
+                    let changes = decode_edits(&next, changes)?;
+                    let edit = Transaction::change(&next, changes.into_iter());
+                    if !edit.apply(&mut next) {
+                        return Err("Helix document is out of sync");
+                    }
+                    transaction = Some(match transaction {
+                        Some(previous) => previous.compose(edit),
+                        None => edit,
+                    });
+                }
+                let selection = decode_selection(&next, selection)?;
+                self.pending_paste = None;
+                if let Some(transaction) = transaction {
+                    let transaction = if self.mode == Mode::Insert {
+                        transaction
+                    } else {
+                        transaction.with_selection(selection)
+                    };
+                    self.edit(transaction);
+                }
+                Action::default()
+            }
+            Request::Key { key, viewport } => self.key(&key, viewport),
+            Request::Prompt { phase, text } => self.prompt(phase, text),
+            Request::Clipboard { token, text } => {
+                let pending = self
+                    .pending_paste
+                    .take_if(|paste| paste.token == token)
+                    .ok_or("Clipboard paste discarded because the editor changed")?;
+                self.paste(&[text], pending.after, pending.count, pending.mode)
+            }
+        };
+        Ok(json!({"mode": self.mode, "selection": self.encode_selection(), "action": action}))
+    }
+
+    fn encode_selection(&self) -> Selections {
+        Selections {
+            main_index: self.selection.primary_index(),
+            selections: self
+                .selection
+                .iter()
+                .map(|range| {
+                    if self.mode == Mode::Insert {
+                        let cursor = self.doc.char_to_utf16_cu(range.cursor(self.doc.slice(..)));
+                        Offsets {
+                            anchor: cursor,
+                            head: cursor,
+                        }
+                    } else {
+                        Offsets {
+                            anchor: self.doc.char_to_utf16_cu(range.anchor),
+                            head: self.doc.char_to_utf16_cu(range.head),
+                        }
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn normalize(&mut self) {
+        self.selection = self.selection.clone().ensure_invariants(self.doc.slice(..));
+    }
+
+    fn apply(&mut self, transaction: &Transaction) -> Vec<Edit> {
+        let before = self.doc.clone();
+        assert!(transaction.apply(&mut self.doc));
+        self.selection = transaction
+            .selection()
+            .cloned()
+            .unwrap_or_else(|| self.selection.clone().map(transaction.changes()));
+        self.normalize();
+        encode_edits(&before, transaction)
+    }
+
+    fn edit(&mut self, transaction: Transaction) -> Vec<Edit> {
+        let original = State {
+            doc: self.doc.clone(),
+            selection: self.selection.clone(),
+        };
+        let changes = self.apply(&transaction);
+        if !changes.is_empty() {
+            let transaction = transaction.with_selection(self.selection.clone());
+            if self.mode == Mode::Insert {
+                self.pending_history = Some(match self.pending_history.take() {
+                    Some((start, previous)) => (start, previous.compose(transaction)),
+                    None => (original, transaction),
+                });
+            } else {
+                self.history.commit_revision(&transaction, &original);
+            }
+        }
+        changes
+    }
+
+    // Adapted from helix-view::editor::enter_normal_mode and helix-term's
+    // insert_mode/append_mode (MPL-2.0). The host renders insert mode as
+    // carets, but Rust keeps the block-cursor selection.
+    fn normal_mode(&mut self) {
+        if self.appending {
+            let text = self.doc.slice(..);
+            self.selection = self.selection.clone().transform(|range| {
+                let head = if range.head > range.anchor {
+                    graphemes::prev_grapheme_boundary(text, range.to())
+                } else {
+                    range.to()
+                };
+                Range::new(range.from(), head)
+            });
+        }
+        self.appending = false;
+        self.mode = Mode::Normal;
+        self.normalize();
+        if let Some((start, transaction)) = self.pending_history.take() {
+            self.history
+                .commit_revision(&transaction.with_selection(self.selection.clone()), &start);
+        }
+    }
+
+    fn insert(&mut self, after: bool) -> Vec<Edit> {
+        self.mode = Mode::Insert;
+        self.appending = after;
+        if !after {
+            self.selection = self
+                .selection
+                .clone()
+                .transform(|range| Range::new(range.to(), range.from()));
+            return Vec::new();
+        }
+        let end = self.doc.len_chars();
+        let needs_newline = self
+            .selection
+            .iter()
+            .last()
+            .is_some_and(|range| !range.is_empty() && range.to() == end);
+        let edits = if needs_newline {
+            let ending = helix_core::NATIVE_LINE_ENDING.as_str();
+            self.edit(Transaction::change(
+                &self.doc,
+                [(end, end, Some(ending.into()))].into_iter(),
+            ))
+        } else {
+            Vec::new()
+        };
+        let text = self.doc.slice(..);
+        self.selection = self.selection.clone().transform(|range| {
+            Range::new(
+                range.from(),
+                graphemes::next_grapheme_boundary(text, range.to()),
+            )
+        });
+        self.normalize();
+        edits
+    }
+
+    fn key(&mut self, key: &str, viewport: Option<Viewport>) -> Action {
+        if self.mode != Mode::Insert || key == "Escape" {
+            self.pending_paste = None;
+        }
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        if key == "Escape" {
+            self.normal_mode();
+            self.count = None;
+            self.awaiting_register = false;
+            self.register = None;
+            self.match_prefix = None;
+            self.pending_prompt = None;
+            return action;
+        }
+        if self.mode == Mode::Insert {
+            return Action::default();
+        }
+        if let Some(prefix) = self.match_prefix.take() {
+            self.match_command(prefix, key, &mut action);
+            return action;
+        }
+        if self.awaiting_register {
+            self.awaiting_register = false;
+            if key.chars().count() == 1 {
+                self.register = Some(key.into());
+            }
+            return action;
+        }
+        if key == "\"" {
+            self.awaiting_register = true;
+            return action;
+        }
+        if let Some(digit) = key
+            .as_bytes()
+            .first()
+            .filter(|byte| key.len() == 1 && byte.is_ascii_digit())
+        {
+            if self.count.is_some() || *digit != b'0' {
+                let count = self
+                    .count
+                    .unwrap_or_default()
+                    .saturating_mul(10)
+                    .saturating_add(usize::from(digit - b'0'));
+                self.count = Some(count);
+                return action;
+            }
+        }
+        let count = self.count.take().unwrap_or(1);
+        let explicit_register = self.register.take();
+        let register = explicit_register
+            .clone()
+            .unwrap_or_else(|| self.default_register.clone());
+        let motion: Option<fn(RopeSlice, Range, usize) -> Range> = match key {
+            "w" => Some(movement::move_next_word_start),
+            "b" => Some(movement::move_prev_word_start),
+            "e" => Some(movement::move_next_word_end),
+            "W" => Some(movement::move_next_long_word_start),
+            "B" => Some(movement::move_prev_long_word_start),
+            "E" => Some(movement::move_next_long_word_end),
+            _ => None,
+        };
+        if let Some(motion) = motion {
+            self.selection = self
+                .selection
+                .clone()
+                .transform(|r| motion(self.doc.slice(..), r, count));
+            self.normalize();
+            return action;
+        }
+        match key {
+            "h" | "l" | "j" | "k" | "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
+                let movement = if self.mode == Mode::Select {
+                    Movement::Extend
+                } else {
+                    Movement::Move
+                };
+                let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                };
+                let motion = if matches!(key, "j" | "k" | "ArrowDown" | "ArrowUp") {
+                    movement::move_vertically_visual
+                } else {
+                    movement::move_horizontally
+                };
+                let mut format = helix_core::doc_formatter::TextFormat::default();
+                if let Some(viewport) = viewport {
+                    let columns = viewport.columns.max(4);
+                    format.soft_wrap = viewport.wrap && columns > 10;
+                    format.viewport_width = columns;
+                    format.tab_width = viewport.tab_width.max(1);
+                    format.max_wrap = 20.min(columns / 4);
+                    format.max_indent_retain = 40.min(columns * 2 / 5);
+                    format.wrap_indicator = "↪ ".into();
+                    format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
+                }
+                self.selection = self.selection.clone().transform(|r| {
+                    motion(
+                        self.doc.slice(..),
+                        r,
+                        direction,
+                        count,
+                        movement,
+                        &format,
+                        &mut Default::default(),
+                    )
+                });
+            }
+            "%" => self.selection = Selection::single(0, self.doc.len_chars()),
+            ";" => self.selection = self.selection.clone().cursors(self.doc.slice(..)),
+            "Alt-;" => self.selection = self.selection.clone().transform(|range| range.flip()),
+            "Alt-s" => {
+                self.selection =
+                    helix_core::selection::split_on_newline(self.doc.slice(..), &self.selection)
+            }
+            "," => {
+                let range = self.selection.primary();
+                self.selection = Selection::single(range.anchor, range.head);
+            }
+            "v" => {
+                self.mode = if self.mode == Mode::Select {
+                    Mode::Normal
+                } else {
+                    Mode::Select
+                }
+            }
+            "i" | "a" => action.changes = self.insert(key == "a"),
+            "m" => self.match_prefix = Some(MatchPrefix::Start(count)),
+            "Ctrl-c" => {
+                let edit = helix_core::comment::toggle_line_comments(
+                    &self.doc,
+                    &self.selection,
+                    self.line_comment.as_deref(),
+                );
+                action.changes = self.edit(edit);
+                self.normal_mode();
+            }
+            "/" | "?" | "s" | "S" => {
+                let kind = match key {
+                    "/" => PromptKind::Search,
+                    "?" => PromptKind::BackwardSearch,
+                    "s" => PromptKind::SelectionSearch,
+                    _ => PromptKind::SplitSelection,
+                };
+                self.pending_prompt = Some(PendingPrompt {
+                    kind,
+                    selection: self.selection.clone(),
+                    register: explicit_register.unwrap_or_else(|| "/".into()),
+                });
+                action.effect = Some(Effect::Prompt { kind });
+            }
+            "n" | "N" => {
+                let search_register = explicit_register
+                    .as_ref()
+                    .unwrap_or(&self.last_search_register);
+                if let Some(query) = self
+                    .registers
+                    .get(search_register)
+                    .and_then(|values| values.first())
+                {
+                    if let Some(regex) = search_regex(query) {
+                        for _ in 0..count {
+                            if !self.find_match(&regex, key == "N", self.mode == Mode::Select) {
+                                action.message = Some("No more matches");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            "Alt-o" | "Alt-i" | "Alt-n" | "Alt-p" => {
+                action.message = Some("Syntax selection requires a Helix Tree-sitter grammar");
+            }
+            "y" | "d" | "c" | "Alt-d" | "Alt-c" => {
+                if !key.starts_with("Alt-") {
+                    action.registers_changed = register != "_";
+                    action.effect = self.yank(register);
+                }
+                let changing = matches!(key, "c" | "Alt-c");
+                if key != "y" {
+                    let transaction =
+                        Transaction::delete_by_selection(&self.doc, &self.selection, |r| {
+                            (r.from(), r.to())
+                        });
+                    if changing {
+                        self.mode = Mode::Insert;
+                    }
+                    action.changes = self.edit(transaction);
+                    if changing {
+                        self.appending = false;
+                    }
+                }
+                if !changing {
+                    self.normal_mode();
+                }
+            }
+            "p" | "P" => {
+                let after = key == "p";
+                let mode = self.mode;
+                self.normal_mode();
+                if register == "+" || register == "*" {
+                    self.next_paste = self.next_paste.wrapping_add(1);
+                    let token = self.next_paste;
+                    self.pending_paste = Some(PendingPaste {
+                        token,
+                        after,
+                        count,
+                        mode,
+                    });
+                    action.effect = Some(Effect::ReadClipboard { token });
+                } else if let Some(values) = self.registers.get(&register).cloned() {
+                    return self.paste(&values, after, count, mode);
+                }
+            }
+            "u" | "U" => {
+                let mut batch: Option<Transaction> = None;
+                let before = self.doc.clone();
+                for _ in 0..count {
+                    let transaction = if key == "u" {
+                        self.history.undo()
+                    } else {
+                        self.history.redo()
+                    };
+                    let Some(transaction) = transaction.cloned() else {
+                        action.message = Some(if key == "u" {
+                            "Already at oldest change"
+                        } else {
+                            "Already at newest change"
+                        });
+                        break;
+                    };
+                    self.apply(&transaction);
+                    batch = Some(match batch {
+                        Some(previous) => previous.compose(transaction),
+                        None => transaction,
+                    });
+                }
+                if let Some(batch) = batch {
+                    action.changes = encode_edits(&before, &batch);
+                }
+            }
+            _ => return Action::default(),
+        }
+        self.normalize();
+        action
+    }
+
+    // Adapted from helix-term::commands::select_textobject and match_brackets (MPL-2.0).
+    fn match_command(&mut self, prefix: MatchPrefix, key: &str, action: &mut Action) {
+        let text = self.doc.slice(..);
+        match prefix {
+            MatchPrefix::Start(count) => match key {
+                "i" => self.match_prefix = Some(MatchPrefix::Object(TextObject::Inside, count)),
+                "a" => self.match_prefix = Some(MatchPrefix::Object(TextObject::Around, count)),
+                "m" => {
+                    let extend = self.mode == Mode::Select;
+                    self.selection = self.selection.clone().transform(|range| {
+                        helix_core::match_brackets::find_matching_bracket_plaintext(
+                            text,
+                            range.cursor(text),
+                        )
+                        .map_or(range, |pos| range.put_cursor(text, pos, extend))
+                    });
+                }
+                _ => action.handled = false,
+            },
+            MatchPrefix::Object(kind, count) => {
+                let Some(character) = key.chars().next().filter(|_| key.chars().count() == 1)
+                else {
+                    return;
+                };
+                self.selection = self.selection.clone().transform(|range| match character {
+                    'w' | 'W' => {
+                        textobject::textobject_word(text, range, kind, count, character == 'W')
+                    }
+                    'p' => textobject::textobject_paragraph(text, range, kind, count),
+                    'm' => {
+                        textobject::textobject_pair_surround_closest(None, text, range, kind, count)
+                    }
+                    ch if !ch.is_ascii_alphanumeric() => {
+                        textobject::textobject_pair_surround(None, text, range, kind, ch, count)
+                    }
+                    _ => range,
+                });
+                if matches!(character, 'f' | 'a' | 't' | 'c' | 'e' | 'T') {
+                    action.message = Some("This text object requires a Helix Tree-sitter grammar");
+                }
+            }
+        }
+        self.normalize();
+    }
+
+    // The native regex prompt replays each preview from the original selection.
+    fn prompt(&mut self, phase: PromptPhase, query: String) -> Action {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        let Some(prompt) = self.pending_prompt.take() else {
+            return action;
+        };
+        self.selection = prompt.selection.clone();
+        if !matches!(phase, PromptPhase::Cancel) && !query.is_empty() {
+            if let Some(regex) = search_regex(&query) {
+                match prompt.kind {
+                    PromptKind::Search | PromptKind::BackwardSearch => {
+                        self.find_match(
+                            &regex,
+                            matches!(prompt.kind, PromptKind::BackwardSearch),
+                            self.mode == Mode::Select,
+                        );
+                    }
+                    PromptKind::SelectionSearch => {
+                        if let Some(selection) = helix_core::selection::select_on_matches(
+                            self.doc.slice(..),
+                            &self.selection,
+                            &regex,
+                        ) {
+                            self.selection = selection;
+                        } else {
+                            action.message = Some("nothing selected");
+                        }
+                    }
+                    PromptKind::SplitSelection => {
+                        self.selection = helix_core::selection::split_on_matches(
+                            self.doc.slice(..),
+                            &self.selection,
+                            &regex,
+                        );
+                    }
+                }
+                if matches!(phase, PromptPhase::Submit) {
+                    self.last_search_register = prompt.register.clone();
+                    self.registers.insert(prompt.register.clone(), vec![query]);
+                    action.registers_changed = true;
+                }
+            } else {
+                action.message = Some("Invalid regex");
+            }
+        }
+        if matches!(phase, PromptPhase::Update) {
+            self.pending_prompt = Some(prompt);
+        }
+        self.normalize();
+        action
+    }
+
+    // Adapted from helix-term::commands::search_impl (MPL-2.0).
+    fn find_match(&mut self, regex: &rope::Regex, backwards: bool, extend: bool) -> bool {
+        let text = self.doc.slice(..);
+        let primary = self.selection.primary();
+        let start = text.char_to_byte(if backwards {
+            graphemes::ensure_grapheme_boundary_prev(text, primary.from())
+        } else {
+            graphemes::ensure_grapheme_boundary_next(text, primary.to())
+        });
+        let found = if backwards {
+            regex
+                .find_iter(text.regex_input_at_bytes(..start))
+                .last()
+                .or_else(|| regex.find_iter(text.regex_input_at_bytes(start..)).last())
+        } else {
+            regex
+                .find(text.regex_input_at_bytes(start..))
+                .or_else(|| regex.find(text.regex_input()))
+        };
+        let Some(found) = found.filter(|m| m.end() != 0) else {
+            return false;
+        };
+        let range = Range::new(
+            text.byte_to_char(found.start()),
+            text.byte_to_char(found.end()),
+        )
+        .with_direction(primary.direction());
+        self.selection = if extend {
+            self.selection.clone().push(range)
+        } else {
+            self.selection
+                .clone()
+                .replace(self.selection.primary_index(), range)
+        };
+        self.normalize();
+        true
+    }
+
+    fn yank(&mut self, register: String) -> Option<Effect> {
+        if register == "_" {
+            return None;
+        }
+        let values: Vec<_> = self
+            .selection
+            .fragments(self.doc.slice(..))
+            .map(|value| value.into_owned())
+            .collect();
+        let effect = matches!(register.as_str(), "+" | "*").then(|| Effect::WriteClipboard {
+            text: values.join("\n"),
+        });
+        self.registers.insert(register, values);
+        effect
+    }
+
+    // Adapted from helix-term::commands::paste_impl (MPL-2.0).
+    fn paste(&mut self, values: &[String], after: bool, count: usize, mode: Mode) -> Action {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        let Some(last) = values.last() else {
+            return action;
+        };
+        let linewise = values.iter().any(|value| value.ends_with(['\n', '\r']));
+        let mut values = values.iter().chain(std::iter::repeat(last));
+        let mut offset = 0;
+        let mut ranges = Vec::new();
+        let mut transaction =
+            Transaction::change_by_selection(&self.doc, &self.selection, |range| {
+                let pos = match (after, linewise) {
+                    (false, true) => self.doc.line_to_char(self.doc.char_to_line(range.from())),
+                    (true, true) => {
+                        let line = range.line_range(self.doc.slice(..)).1;
+                        self.doc.line_to_char((line + 1).min(self.doc.len_lines()))
+                    }
+                    (false, false) => range.from(),
+                    (true, false) => range.to(),
+                };
+                let value = values
+                    .next()
+                    .unwrap()
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                let mut repeated = String::new();
+                if !value
+                    .len()
+                    .checked_mul(count)
+                    .is_some_and(|bytes| repeated.try_reserve_exact(bytes).is_ok())
+                {
+                    action.message = Some("Not enough memory to paste the register");
+                    return (pos, pos, None);
+                }
+                if !value.is_empty() {
+                    for _ in 0..count {
+                        repeated.push_str(&value);
+                    }
+                }
+                let len = repeated.chars().count();
+                ranges.push(
+                    Range::new(pos + offset, pos + offset + len).with_direction(range.direction()),
+                );
+                offset += len;
+                (pos, pos, Some(repeated.into()))
+            });
+        if action.message.is_some() {
+            return action;
+        }
+        if mode == Mode::Normal {
+            transaction = transaction.with_selection(Selection::new(
+                ranges.into_iter().collect(),
+                self.selection.primary_index(),
+            ));
+        }
+        action.changes = self.edit(transaction);
+        action
+    }
+}
+
+fn char_offset(doc: &Rope, offset: usize) -> Result<usize, &'static str> {
+    if offset > doc.len_utf16_cu() {
+        return Err("Helix position is outside the document");
+    }
+    let pos = doc.utf16_cu_to_char(offset);
+    if doc.char_to_utf16_cu(pos) != offset {
+        return Err("Helix position splits a surrogate pair");
+    }
+    Ok(pos)
+}
+
+fn decode_selection(doc: &Rope, selection: Selections) -> Result<Selection, &'static str> {
+    if selection.main_index >= selection.selections.len() {
+        return Err("Invalid primary selection");
+    }
+    let ranges = selection
+        .selections
+        .into_iter()
+        .map(|range| {
+            Ok::<_, &'static str>(Range::new(
+                char_offset(doc, range.anchor)?,
+                char_offset(doc, range.head)?,
+            ))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Selection::new(ranges, selection.main_index))
+}
+
+fn decode_edits(doc: &Rope, edits: Vec<Edit>) -> Result<Vec<helix_core::Change>, &'static str> {
+    let mut end = 0;
+    edits
+        .into_iter()
+        .map(|edit| {
+            if edit.from < end || edit.from > edit.to {
+                return Err("Invalid or overlapping Helix edit");
+            }
+            end = edit.to;
+            Ok((
+                char_offset(doc, edit.from)?,
+                char_offset(doc, edit.to)?,
+                Some(edit.insert.into()),
+            ))
+        })
+        .collect()
+}
+
+fn encode_edits(doc: &Rope, transaction: &Transaction) -> Vec<Edit> {
+    transaction
+        .changes_iter()
+        .map(|(from, to, insert)| Edit {
+            from: doc.char_to_utf16_cu(from),
+            to: doc.char_to_utf16_cu(to),
+            insert: insert.unwrap_or_default().to_string(),
+        })
+        .collect()
+}
+
+fn search_regex(query: &str) -> Option<rope::Regex> {
+    rope::RegexBuilder::new()
+        .syntax(
+            rope::Config::new()
+                .case_insensitive(!query.chars().any(char::is_uppercase))
+                .multi_line(true),
+        )
+        .build(query)
+        .ok()
+}

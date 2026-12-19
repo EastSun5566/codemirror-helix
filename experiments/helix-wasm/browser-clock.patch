@@ -1,0 +1,42 @@
+--- a/helix-core/src/history.rs
++++ b/helix-core/src/history.rs
+@@ -2,7 +2,38 @@
+ use once_cell::sync::Lazy;
+ use regex::Regex;
+ use std::num::NonZeroUsize;
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++use std::time::Instant;
++
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
++pub struct Instant(Duration);
++
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++impl Instant {
++    fn now() -> Self {
++        #[link(wasm_import_module = "helix_host")]
++        unsafe extern "C" {
++            fn helix_monotonic_millis() -> f64;
++        }
++        // The browser host provides a monotonic clock.
++        Self(Duration::from_secs_f64(unsafe { helix_monotonic_millis() } / 1000.0))
++    }
++
++    fn duration_since(self, previous: Self) -> Duration {
++        self.0.saturating_sub(previous.0)
++    }
++
++    fn checked_add(self, duration: Duration) -> Option<Self> {
++        self.0.checked_add(duration).map(Self)
++    }
++
++    fn checked_sub(self, duration: Duration) -> Option<Self> {
++        self.0.checked_sub(duration).map(Self)
++    }
++}
+ 
+ #[derive(Debug, Clone)]
+ pub struct State {

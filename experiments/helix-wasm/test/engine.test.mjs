@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { createWasmEngine, loadHelix } from "codemirror-helix-core/wasm";
+
+const asset = new URL(import.meta.resolve("codemirror-helix-core/helix.wasm"));
+const runtime = await loadHelix({ source: await readFile(asset) });
+
+function session(doc, clipboard = async () => "") {
+  let selections = [{ anchor: 0, head: 0 }];
+  let mainIndex = 0;
+  let fullReads = 0;
+  const errors = [];
+  const engine = createWasmEngine(
+    runtime,
+    {
+      getDocument() {
+        fullReads += 1;
+        return doc;
+      },
+      getSelections: () => selections,
+      getMainSelectionIndex: () => mainIndex,
+      setSelections(ranges, primary) {
+        selections = [...ranges];
+        mainIndex = primary;
+      },
+      applyChanges(changes) {
+        for (const change of [...changes].reverse()) {
+          doc = doc.slice(0, change.from) + change.insert + doc.slice(change.to);
+        }
+      },
+      operation: (callback) => callback(),
+      setMode() {},
+      readClipboard: clipboard,
+      writeClipboard: async () => {},
+      changeTheme: () => true,
+    },
+    {
+      onStatus(event) {
+        if (event.type === "error") {
+          errors.push(event.message);
+        }
+      },
+    },
+  );
+  return {
+    engine,
+    errors,
+    get doc() {
+      return doc;
+    },
+    get fullReads() {
+      return fullReads;
+    },
+    replace(from, to, insert) {
+      doc = doc.slice(0, from) + insert + doc.slice(to);
+      const position = from + insert.length;
+      selections = [{ anchor: position, head: position }];
+      engine.syncChanges([[{ from, to, insert }]]);
+    },
+  };
+}
+
+test("runtime isolation and direct editor edits use the same Rust history", () => {
+  const left = session("one two\n");
+  const right = session("red blue\n");
+  left.engine.handleKey("w");
+  left.engine.handleKey("d");
+  assert.equal(left.doc, "two\n");
+  assert.deepEqual(left.engine.readRegister('"'), ["one "]);
+  assert.equal(right.engine.readRegister('"'), undefined);
+  assert.equal(right.doc, "red blue\n");
+  right.replace(0, 3, "green");
+  assert.equal(right.doc, "green blue\n");
+  right.engine.handleKey("u");
+  assert.equal(right.doc, "red blue\n");
+  assert.equal(left.fullReads, 1);
+  assert.equal(right.fullReads, 1);
+  left.engine.destroy();
+  right.engine.destroy();
+});
+
+test("clipboard preserves count and discards replies after edit or destroy", async () => {
+  let resolve;
+  const app = session(
+    "one\n",
+    () =>
+      new Promise((reply) => {
+        resolve = reply;
+      }),
+  );
+  const paste = (count) => {
+    for (const key of [count, '"', "+", "p"]) {
+      app.engine.handleKey(key);
+    }
+  };
+  paste("3");
+  resolve("X");
+  await Promise.resolve();
+  assert.equal(app.doc, "oXXXne\n");
+  paste("2");
+  app.replace(0, 1, "O");
+  resolve("Y");
+  await Promise.resolve();
+  assert.equal(app.doc, "OXXXne\n");
+  paste("2");
+  app.engine.destroy();
+  resolve("Z");
+  await Promise.resolve();
+  assert.equal(app.doc, "OXXXne\n");
+  assert.equal(app.errors.length, 2);
+});
+
+test("WASM loader rejects invalid bytes without affecting open sessions", async () => {
+  await assert.rejects(
+    loadHelix({ source: new Uint8Array([1, 2, 3]) }),
+    WebAssembly.CompileError,
+  );
+  const app = session("one two\n");
+  assert.equal(app.engine.handleKey("w"), true);
+  app.engine.destroy();
+});
+
+test("word motions avoid whole-document reads on small and large documents", (context) => {
+  for (const size of [10_000, 1_000_000]) {
+    const app = session("word ".repeat(size / 5) + "\n");
+    const samples = [];
+    for (let index = 0; index < 500; index += 1) {
+      const before = performance.now();
+      app.engine.handleKey(index % 2 ? "b" : "w");
+      samples.push(performance.now() - before);
+    }
+    samples.sort((a, b) => a - b);
+    context.diagnostic(
+      `${size} chars, p95 ${samples[Math.floor(samples.length * 0.95)].toFixed(3)} ms`,
+    );
+    assert.equal(app.fullReads, 1);
+    app.engine.destroy();
+  }
+});

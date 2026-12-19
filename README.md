@@ -3,7 +3,7 @@
 [![codemirror-helix on npm](https://img.shields.io/npm/v/codemirror-helix?label=codemirror-helix)](https://www.npmjs.com/package/codemirror-helix)
 [![codemirror-helix-cm5 on npm](https://img.shields.io/npm/v/codemirror-helix-cm5?label=codemirror-helix-cm5)](https://www.npmjs.com/package/codemirror-helix-cm5)
 
-Helix-style editing for CodeMirror 6 and CodeMirror 5.
+Helix-style editing for CodeMirror 6 and CodeMirror 5, with a Helix Rust/WASM preview.
 
 This repository is a fork of Roberto Vidal's original
 [`codemirror-helix`](https://gitlab.com/_rvidal/codemirror-helix).
@@ -39,6 +39,9 @@ npm test
 ```
 
 Run `npm run demo` for CM6 or `npm run demo:cm5` for CM5.
+
+See the [WASM preview](./experiments/helix-wasm) for local setup and parity tests
+against native Helix.
 
 ## Acknowledgements
 

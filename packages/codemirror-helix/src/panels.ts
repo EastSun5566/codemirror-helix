@@ -170,6 +170,24 @@ export class CommandPanel implements Panel {
     this.showInput(input, ":");
   }
 
+  showWasmPrompt(request: import("codemirror-helix-core").HelixPromptRequest) {
+    const input = this.createInput({
+      onInput: request.onInput,
+      onClose: (commit, value) => {
+        this.closeInput();
+        if (commit) {
+          request.onSubmit(value);
+        } else {
+          request.onCancel();
+        }
+      },
+      getHistory: () => undefined,
+      getPopup: () => ({ options: [] }),
+    });
+    input.value = request.initialValue;
+    this.showInput(input, request.label);
+  }
+
   showMinor(command: ModeState) {
     this.minorCommand.textContent = modeStatus(command);
   }

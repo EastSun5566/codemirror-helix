@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "build": "npm run build:lib && npm run build -w codemirror-helix-cm6-playground && npm run build -w codemirror-helix-cm5-playground",
-    "build:lib": "npm run build -w codemirror-helix-core && npm run build -w codemirror-helix && npm run build -w codemirror-helix-cm5",
+    "build:lib": "npm run build -w codemirror-helix-core && npm run build -w codemirror-helix && npm run build -w codemirror-helix-cm5 && npm run build -w @eastsun5566/codemirror-helix-cm6",
     "demo": "npm run demo -w codemirror-helix",
     "demo:cm5": "npm run dev -w codemirror-helix-cm5-playground",
     "lint": "npm exec --no prettier -- --check . && npm exec --no eslint",
@@ -19,7 +19,9 @@
     "test:cm6": "npm run test -w codemirror-helix",
     "test:package": "node .github/scripts/test-package.mjs",
     "typecheck": "npm run build -w codemirror-helix-core && npm run typecheck -w codemirror-helix-core && npm run typecheck -w codemirror-helix && npm run typecheck -w codemirror-helix-cm5",
-    "pack:check": "npm pack -w codemirror-helix-core --dry-run && npm pack -w codemirror-helix-cm5 --dry-run"
+    "pack:check": "npm pack -w codemirror-helix-core --dry-run && npm pack -w codemirror-helix-cm5 --dry-run && npm pack -w @eastsun5566/codemirror-helix-cm6 --dry-run",
+    "build:wasm": "sh experiments/helix-wasm/build.sh && npm run build:lib",
+    "test:wasm": "node --test experiments/helix-wasm/test/*.test.mjs && wdio run experiments/helix-wasm/wdio.conf.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
