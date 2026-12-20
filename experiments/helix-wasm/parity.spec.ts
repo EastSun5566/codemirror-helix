@@ -31,6 +31,7 @@ interface Fixture {
 }
 
 const words = "one two three\n";
+const lines = "alpha\n  beta\n \n🙂 gamma\nomega\n";
 const cases: Fixture[] = [
   { text: "move to     test\n", start: [1, 6], keys: "w" },
   { text: "move to     test\n", start: [1, 13], keys: "b" },
@@ -63,6 +64,27 @@ const cases: Fixture[] = [
   { text: "one two three\nfour five\n", start: [1, 2], keys: "j" },
   { text: words, start: [1, 1], keys: ["Ctrl-c"] },
   { text: words, start: [1, 1], keys: ["Alt-o"] },
+  { text: lines, start: [1, 3], keys: "2x" },
+  { text: lines, start: [1, 3], keys: "xx" },
+  { text: lines, start: [2, 5], keys: ["Alt-;", "X"] },
+  { text: lines, start: [1, 3], keys: ["v", "j", "j", "Alt-;", "Alt-x"] },
+  { text: lines, start: [1, 3], keys: "xyp", yank: ["alpha\n"] },
+  { text: lines, start: [2, 4], keys: "xdu", yank: ["  beta\n"] },
+  { text: lines, start: [1, 3], keys: "J" },
+  { text: lines, start: [1, 3], keys: ["3", "x", "Alt-J"] },
+  { text: lines, start: [1, 3], keys: ["v", "3", "x", "Alt-J", "u", "U"] },
+  { text: "alpha\n  beta", start: [2, 4], keys: "xJ" },
+  {
+    text: "aa\n  beta\nspare\naa\n  gamma\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "X", "Alt-J"],
+  },
+  {
+    text: "// alpha\n  // beta\n// gamma\n",
+    language: "javascript",
+    start: [1, 4],
+    keys: "3xJ",
+  },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],

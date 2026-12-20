@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use helix_core::{
     Range, Rope, RopeSlice, Selection, Transaction, graphemes,
     history::{History, State},
+    line_ending::line_end_char_index,
     movement::{self, Direction, Movement},
     textobject::{self, TextObject},
 };
@@ -54,7 +55,6 @@ pub struct Init {
     #[serde(default)]
     default_register: Option<String>,
     line_comment: Option<String>,
-    #[cfg(target_os = "wasi")]
     language: Option<String>,
 }
 
@@ -199,7 +199,12 @@ impl Session {
             pending_prompt: None,
             match_prefix: None,
             last_search_register: "/".into(),
-            line_comment: init.line_comment,
+            line_comment: init
+                .line_comment
+                .or_else(|| match init.language.as_deref() {
+                    Some("javascript" | "typescript" | "tsx") => Some("//".into()),
+                    _ => None,
+                }),
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -511,6 +516,8 @@ impl Session {
                 });
             }
             "%" => self.selection = Selection::single(0, self.doc.len_chars()),
+            "x" | "X" | "Alt-x" => self.select_lines(key, count),
+            "J" | "Alt-J" => action.changes = self.join_lines(key == "Alt-J"),
             ";" => self.selection = self.selection.clone().cursors(self.doc.slice(..)),
             "Alt-;" => self.selection = self.selection.clone().transform(|range| range.flip()),
             "Alt-s" => {
@@ -653,6 +660,100 @@ impl Session {
         }
         self.normalize();
         action
+    }
+
+    // Adapted from helix-term's extend_line_below and line bounds commands (MPL-2.0).
+    fn select_lines(&mut self, key: &str, count: usize) {
+        let text = self.doc.slice(..);
+        let line_start = |line: usize| text.line_to_char(line.min(text.len_lines()));
+        self.selection = self.selection.clone().transform(|range| {
+            let (first, last) = range.line_range(text);
+            let mut start = line_start(first);
+            let mut end = line_start(last + 1);
+            match key {
+                "x" => {
+                    let complete = range.from() == start && range.to() == end;
+                    let extra = if complete { count } else { count - 1 };
+                    return Range::new(start, line_start((last + 1).saturating_add(extra)));
+                }
+                "Alt-x" => {
+                    if first == last {
+                        return range;
+                    }
+                    if start != range.from() {
+                        start = line_start(first + 1);
+                    }
+                    if end != range.to() {
+                        end = line_start(last);
+                    }
+                }
+                _ => {}
+            }
+            Range::new(start, end).with_direction(range.direction())
+        });
+    }
+
+    // Adapted from helix-term::commands::join_selections_impl (MPL-2.0).
+    fn join_lines(&mut self, select_space: bool) -> Vec<Edit> {
+        let text = self.doc.slice(..);
+        let skip_indent =
+            |pos| movement::skip_while(text, pos, |ch| matches!(ch, ' ' | '\t')).unwrap_or(pos);
+        let comment = self
+            .line_comment
+            .as_deref()
+            .filter(|token| !token.is_empty());
+        let mut changes = Vec::new();
+        for range in &self.selection {
+            let (first, mut last) = range.line_range(text);
+            if first == last {
+                last = (last + 1).min(text.len_lines() - 1);
+            }
+            let mut in_comment = comment.is_some_and(|token| {
+                text.slice(skip_indent(text.line_to_char(first))..)
+                    .starts_with(token)
+            });
+            for line in first..last {
+                let from = line_end_char_index(&text, line);
+                let mut to = skip_indent(text.line_to_char(line + 1));
+                if let Some(token) = comment.filter(|token| text.slice(to..).starts_with(token)) {
+                    if in_comment {
+                        to = skip_indent(to + token.chars().count());
+                    }
+                    in_comment = true;
+                }
+                let space = (to != line_end_char_index(&text, line + 1)).then(|| " ".into());
+                changes.push((from, to, space));
+            }
+        }
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        changes.sort_unstable_by_key(|(from, _, _)| *from);
+        changes.dedup();
+
+        let mut selection = None;
+        if select_space {
+            let mut removed = 0;
+            let ranges: helix_core::SmallVec<_> = changes
+                .iter()
+                .filter_map(|(from, to, insert)| {
+                    let point = from - removed;
+                    removed += to - from;
+                    insert.as_ref().map(|_| {
+                        removed -= 1;
+                        Range::point(point)
+                    })
+                })
+                .collect();
+            if !ranges.is_empty() {
+                selection = Some(Selection::new(ranges, 0));
+            }
+        }
+        let mut transaction = Transaction::change(&self.doc, changes.into_iter());
+        if let Some(selection) = selection {
+            transaction = transaction.with_selection(selection);
+        }
+        self.edit(transaction)
     }
 
     // Adapted from helix-term::commands::select_textobject and match_brackets (MPL-2.0).
