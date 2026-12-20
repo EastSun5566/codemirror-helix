@@ -10,7 +10,7 @@ if [ -f "$artifact" ]; then
     cp "$artifact" dist/helix.wasm
     if [ "$target" = wasm32-wasip1 ]; then
         mkdir -p dist/licenses
-        for name in json javascript; do
+        for name in json javascript typescript; do
             cp "../../experiments/helix-wasm/target/syntax/$name/LICENSE" "dist/licenses/tree-sitter-$name.txt"
         done
     fi

@@ -6,6 +6,16 @@ import { EditorSelection } from "@codemirror/state";
 import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5/wasm";
 import { helix as cm6Helix, readRegister } from "@eastsun5566/codemirror-helix-cm6";
 
+const samples = new Map([
+  ["json", ['{"key": [1, 2], "other": true}\n', "1"]],
+  ["javascript", ["function greet(name) {\n  return `hi ${name}`;\n}\n", "name"]],
+  ["typescript", ["type Pair = [Alpha, Beta];\n", "Alpha"]],
+  [
+    "tsx",
+    ['const page = <Card title="Hello"><strong>{value}</strong></Card>;\n', "value"],
+  ],
+]);
+
 async function start() {
   const runtime = await loadHelix();
   const cm5Host = document.querySelector<HTMLElement>("#cm5")!;
@@ -42,13 +52,11 @@ async function start() {
     });
   }
 
-  const language = new URLSearchParams(location.search).get("language");
-  if (language === "json") {
-    const json = '{"key": [1, 2], "other": true}\n';
-    reset(json, json.indexOf("1"), undefined, "json");
-  } else if (language === "javascript") {
-    const javascript = "function greet(name) {\n  return `hi ${name}`;\n}\n";
-    reset(javascript, javascript.lastIndexOf("name"), undefined, "javascript");
+  const language = new URLSearchParams(location.search).get("language") ?? "";
+  const sample = samples.get(language);
+  if (sample) {
+    const [text, token] = sample;
+    reset(text, text.lastIndexOf(token), undefined, language);
   } else {
     reset("move to     test\n", 5);
   }

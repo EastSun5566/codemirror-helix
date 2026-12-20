@@ -24,5 +24,5 @@ multi-selections, registers, paste, undo/redo, insert/append, search, and common
 text objects. The browser adapters handle editor UI and system clipboard access.
 The default build reports that a Helix grammar is required for syntax selection.
 The optional syntax build verifies the four syntax-tree keys and grammar-backed
-text objects for JSON and JavaScript against native `hx`.
+text objects for JSON, JavaScript, TypeScript and TSX against native `hx`.
 See the [preview test setup](../../experiments/helix-wasm/README.md).

@@ -20,7 +20,7 @@
  pub use tree_house::Language;
 --- a/helix-core/src/syntax.rs
 +++ b/helix-core/src/syntax.rs
-@@ -188,9 +188,38 @@
+@@ -188,9 +188,50 @@
      });
  }
  
@@ -54,6 +54,18 @@
 +                "textobjects.scm",
 +            ),
 +            "_javascript" => queries!("_javascript", "highlights.scm", "locals.scm"),
++            "typescript" => queries!(
++                "typescript", "highlights.scm", "indents.scm", "injections.scm", "locals.scm",
++                "textobjects.scm",
++            ),
++            "tsx" => queries!(
++                "tsx", "highlights.scm", "indents.scm", "injections.scm", "locals.scm",
++                "textobjects.scm",
++            ),
++            "_typescript" => queries!(
++                "_typescript", "highlights.scm", "indents.scm", "locals.scm", "textobjects.scm",
++            ),
++            "_jsx" => queries!("_jsx", "highlights.scm", "indents.scm"),
 +            _ => "",
 +        }.into()
      })
@@ -74,7 +86,7 @@
 +#[cfg(target_os = "wasi")]
  pub fn get_language(name: &str) -> Result<Option<Grammar>> {
 -    unimplemented!()
-+    if matches!(name, "json" | "javascript") {
++    if matches!(name, "json" | "javascript" | "typescript" | "tsx") {
 +        Ok(Some(unsafe { Grammar::new(name, Path::new(name)) }?))
 +    } else {
 +        Ok(None)

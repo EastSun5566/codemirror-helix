@@ -11,11 +11,16 @@ pub struct Symbol<T>(T);
 unsafe extern "C" {
     fn tree_sitter_json() -> *const c_void;
     fn tree_sitter_javascript() -> *const c_void;
+    fn tree_sitter_typescript() -> *const c_void;
+    fn tree_sitter_tsx() -> *const c_void;
 }
 
 impl Library {
     pub unsafe fn new(path: impl AsRef<OsStr>) -> Result<Self, Error> {
-        if path.as_ref() == "json" || path.as_ref() == "javascript" {
+        if matches!(
+            path.as_ref().to_str(),
+            Some("json" | "javascript" | "typescript" | "tsx")
+        ) {
             Ok(Self)
         } else {
             Err(io::ErrorKind::NotFound.into())
@@ -30,6 +35,8 @@ impl Library {
         let parser: Parser = match symbol {
             b"tree_sitter_json" => tree_sitter_json,
             b"tree_sitter_javascript" => tree_sitter_javascript,
+            b"tree_sitter_typescript" => tree_sitter_typescript,
+            b"tree_sitter_tsx" => tree_sitter_tsx,
             _ => return Err(io::ErrorKind::NotFound.into()),
         };
         // The Helix grammar loader requests this symbol as a C function returning

@@ -42,10 +42,9 @@ comparison.
 
 ## Syntax preview
 
-With Zig and the WASI Rust target installed, the optional build links the JSON
-and JavaScript grammars pinned by `hx 25.07.1`. Both editors support `Alt-o`,
-`Alt-i`, `Alt-n`, `Alt-p` and grammar-backed text objects. The JavaScript tests
-also cover template strings and embedded JSON.
+With Zig and the WASI Rust target installed, the optional build links the JSON,
+JavaScript, TypeScript and TSX grammars pinned by `hx 25.07.1`. Both editors
+support `Alt-o`, `Alt-i`, `Alt-n`, `Alt-p` and grammar-backed text objects.
 
 ```sh
 rustup target add wasm32-wasip1
@@ -54,6 +53,7 @@ npm run build:wasm
 sh experiments/helix-wasm/build-native.sh
 ```
 
-Open the demo with `?language=json` or `?language=javascript`. In either WASM
-binding, set `config["editor.language"]` to the document language. Run the native
-parity command above with `HELIX_WASM_SYNTAX=1` to include syntax cases.
+Open the demo with `?language=tsx` to try expanding a JSX expression with
+`Alt-o`. In either WASM binding, set `config["editor.language"]` to `json`,
+`javascript`, `typescript` or `tsx`. Run the native parity command above with
+`HELIX_WASM_SYNTAX=1` to include syntax cases.

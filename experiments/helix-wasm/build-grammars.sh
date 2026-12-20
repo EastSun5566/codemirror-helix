@@ -21,12 +21,20 @@ fetch_grammar() {
 # These revisions are from the pinned Helix languages.toml.
 fetch_grammar json 73076754005a460947cafe8e03a8cf5fa4fa2938
 fetch_grammar javascript f772967f7b7bc7c28f845be2420a38472b16a8ee
+fetch_grammar typescript b1bf4825d9eaa0f3bdeb1e52f099533328acfbdf
+
+grammar_source() {
+    case "$1" in
+        typescript|tsx) printf '%s/typescript/%s/src\n' "$syntax" "$1" ;;
+        *) printf '%s/%s/src\n' "$syntax" "$1" ;;
+    esac
+}
 
 if [ "${1:-}" = native ]; then
     output="$2"
     mkdir -p "$output"
-    for name in json javascript; do
-        src="$syntax/$name/src"
+    for name in json javascript typescript tsx; do
+        src=$(grammar_source "$name")
         set -- "$src/parser.c"
         if [ -f "$src/scanner.c" ]; then
             set -- "$@" "$src/scanner.c"
@@ -47,8 +55,8 @@ zig cc -target wasm32-wasi -w -O2 -I "$vendor/src" -I "$vendor/include" \
     -c "$vendor/src/lib.c" -o "$syntax/tree-sitter.o"
 zig cc -target wasm32-wasi -O2 -c tree-sitter-abi.c -o "$syntax/abi.o"
 set -- "$syntax/tree-sitter.o" "$syntax/abi.o"
-for name in json javascript; do
-    src="$syntax/$name/src"
+for name in json javascript typescript tsx; do
+    src=$(grammar_source "$name")
     for file in parser scanner; do
         if [ -f "$src/$file.c" ]; then
             object="$syntax/$name-$file.o"

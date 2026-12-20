@@ -20,9 +20,21 @@ name = "javascript"
 scope = "source.js"
 injection-regex = "(js|javascript)"
 file-types = ["js", "mjs", "cjs"]
+
+[[language]]
+name = "typescript"
+scope = "source.ts"
+injection-regex = "(ts|typescript)"
+file-types = ["ts", "mts", "cts"]
+
+[[language]]
+name = "tsx"
+scope = "source.tsx"
+injection-regex = "(tsx)"
+file-types = ["tsx"]
 "#,
     )
-    .expect("the bundled JSON language config is valid");
+    .expect("the bundled language config is valid");
     Loader::new(config).expect("the bundled languages have valid file types")
 });
 

@@ -26,7 +26,7 @@ interface Fixture {
   register?: string;
   yank?: readonly string[];
   wrapWidth?: number;
-  language?: "json" | "javascript";
+  language?: "json" | "javascript" | "typescript" | "tsx";
   syntaxFragment?: string;
 }
 
@@ -152,6 +152,74 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
       language: "javascript",
       start: [1, array.indexOf("[") + 1],
       keys: "mm",
+    },
+  );
+
+  const types = "type Pair = [Alpha, Beta];\n";
+  const alpha = types.indexOf("Alpha") + 2;
+  const beta = types.indexOf("Beta") + 2;
+  const generic = "function identity<T>(value: T): T {\n  return value;\n}\n";
+  const jsx = 'const page = <Card title="Hello"><strong>{value}</strong></Card>;\n';
+  const render =
+    "const render = (value: string) => {\n  return <strong>{value}</strong>;\n};\n";
+  const value = jsx.indexOf("value") + 2;
+  cases.push(
+    {
+      text: types,
+      language: "typescript",
+      start: [1, alpha],
+      keys: ["Alt-o", "Alt-n"],
+      syntaxFragment: ",",
+    },
+    {
+      text: types,
+      language: "typescript",
+      start: [1, alpha],
+      keys: ["Alt-o", "Alt-n", "Alt-n"],
+      syntaxFragment: "Beta",
+    },
+    {
+      text: types,
+      language: "typescript",
+      start: [1, beta],
+      keys: ["Alt-o", "Alt-p", "Alt-p"],
+      syntaxFragment: "Alpha",
+    },
+    {
+      text: generic,
+      language: "typescript",
+      start: [2, 11],
+      keys: "mif",
+      syntaxFragment: "{\n  return value;\n}",
+    },
+    { text: generic, language: "typescript", start: [2, 11], keys: "maf" },
+    {
+      text: jsx,
+      language: "tsx",
+      start: [1, value],
+      keys: ["Alt-o", "Alt-o"],
+      syntaxFragment: "{value}",
+    },
+    {
+      text: jsx,
+      language: "tsx",
+      start: [1, value],
+      keys: ["Alt-o", "Alt-o", "Alt-i"],
+      syntaxFragment: "value",
+    },
+    {
+      text: jsx,
+      language: "tsx",
+      start: [1, value],
+      keys: ["d", "Alt-o"],
+      syntaxFragment: "vlue",
+    },
+    {
+      text: render,
+      language: "tsx",
+      start: [2, 20],
+      keys: "mif",
+      syntaxFragment: "{\n  return <strong>{value}</strong>;\n}",
     },
   );
 }
