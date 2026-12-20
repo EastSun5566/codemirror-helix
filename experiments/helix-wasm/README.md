@@ -16,7 +16,7 @@ npx --no-install vite experiments/helix-wasm
 
 Try `2wd`, `wdp`, or `wdu` in either editor. The preview includes the motions,
 selection, edits, history, search and text objects covered by the parity suite.
-Try `2xJ` to select and join two lines.
+Try `2xJ` to select and join two lines, or `2>` to indent by two levels.
 Syntax selection requires a Helix Tree-sitter grammar. The default build has no
 bundled grammar. Browser input, themes, UI and clipboard access use CodeMirror
 and browser APIs.

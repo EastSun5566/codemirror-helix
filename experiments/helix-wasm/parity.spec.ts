@@ -85,6 +85,27 @@ const cases: Fixture[] = [
     start: [1, 4],
     keys: "3xJ",
   },
+  { text: "alpha\nbeta\n", start: [1, 2], keys: ">" },
+  { text: '{"items":[]}\n', language: "json", start: [1, 3], keys: ">" },
+  { text: "const page = <Card />;\n", language: "tsx", start: [1, 3], keys: "2>" },
+  {
+    text: "if (ready) {\n    first();\n    second();\n}\n",
+    language: "javascript",
+    start: [2, 6],
+    keys: "2>",
+  },
+  { text: "alpha\n\t\tbeta\n\t\tgamma\n", start: [2, 4], keys: "2<" },
+  { text: "alpha\n   \tbeta\n  gamma\n    delta\n", start: [1, 1], keys: "%<" },
+  { text: "alpha\n  \n", start: [2, 1], keys: "v>" },
+  {
+    text: "aa aa\nother\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", ">"],
+  },
+  { text: lines, start: [2, 4], keys: ["v", "x", "Alt-;", ">", "u"] },
+  { text: lines, start: [1, 3], keys: "%2>uU" },
+  { text: "root\n  nested\n\t\t\n\n", start: [1, 2], keys: "%<" },
+  { text: "root\n  nested\n  tail\n", start: [1, 2], keys: "%<>" },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],
@@ -269,11 +290,18 @@ interface ProbeResult {
 
 const probe = process.env.HELIX_PARITY_HX;
 const smoke = process.env.HELIX_SMOKE_HX ?? "hx";
+const languageExtensions = {
+  json: "json",
+  javascript: "js",
+  typescript: "ts",
+  tsx: "tsx",
+};
 
 function nativeResult(fixture: Fixture, executable?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "helix-wasm-parity-"));
   try {
-    writeFileSync(join(cwd, "input.txt"), fixture.text);
+    const filename = `input.${fixture.language ? languageExtensions[fixture.language] : "txt"}`;
+    writeFileSync(join(cwd, filename), fixture.text);
     const wrapping =
       fixture.wrapWidth === undefined
         ? ""
@@ -293,16 +321,13 @@ function nativeResult(fixture: Fixture, executable?: string) {
               ? "\x03"
               : key,
     );
-    if (fixture.language) {
-      keys.unshift(`:set-language ${fixture.language}\r`);
-    }
     const output = join(cwd, "probe.json");
     execFileSync(
       "expect",
       [
         fileURLToPath(new URL("./native-hx.exp", import.meta.url)),
         executable ?? smoke,
-        `input.txt:${fixture.start.join(":")}`,
+        `${filename}:${fixture.start.join(":")}`,
         fixture.register ?? '"',
         ...keys,
       ],
@@ -320,7 +345,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
     if (executable) {
       return JSON.parse(readFileSync(output, "utf8")) as ProbeResult;
     }
-    const doc = readFileSync(join(cwd, "input.txt"), "utf8");
+    const doc = readFileSync(join(cwd, filename), "utf8");
     const oracle = readFileSync(join(cwd, "oracle.txt"), "utf8")
       .split("\x1e")
       .filter(Boolean);

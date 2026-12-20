@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use helix_core::{
-    Range, Rope, RopeSlice, Selection, Transaction, graphemes,
+    Range, Rope, RopeSlice, Selection, Tendril, Transaction, graphemes,
     history::{History, State},
+    indent::{IndentStyle, auto_detect_indent_style},
     line_ending::line_end_char_index,
     movement::{self, Direction, Movement},
     textobject::{self, TextObject},
@@ -172,6 +173,8 @@ pub struct Session {
     match_prefix: Option<MatchPrefix>,
     last_search_register: String,
     line_comment: Option<String>,
+    indent_style: IndentStyle,
+    tab_width: usize,
     #[cfg(target_os = "wasi")]
     syntax: Option<crate::syntax::SyntaxSession>,
 }
@@ -180,6 +183,12 @@ impl Session {
     pub fn new(init: Init) -> Result<Self, &'static str> {
         let doc = Rope::from_str(&init.text);
         let selection = decode_selection(&doc, init.selection)?;
+        // The bundled languages use two spaces in the pinned Helix languages.toml.
+        let (default_indent, tab_width) = match init.language.as_deref() {
+            Some("json" | "javascript" | "typescript" | "tsx") => (IndentStyle::Spaces(2), 2),
+            _ => (IndentStyle::Tabs, 4),
+        };
+        let indent_style = auto_detect_indent_style(&doc).unwrap_or(default_indent);
         #[cfg(target_os = "wasi")]
         let syntax = crate::syntax::SyntaxSession::new(init.language.as_deref(), &doc);
         let mut session = Self {
@@ -205,6 +214,8 @@ impl Session {
                     Some("javascript" | "typescript" | "tsx") => Some("//".into()),
                     _ => None,
                 }),
+            indent_style,
+            tab_width,
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -518,6 +529,7 @@ impl Session {
             "%" => self.selection = Selection::single(0, self.doc.len_chars()),
             "x" | "X" | "Alt-x" => self.select_lines(key, count),
             "J" | "Alt-J" => action.changes = self.join_lines(key == "Alt-J"),
+            ">" | "<" => self.change_indent(key == ">", count, &mut action),
             ";" => self.selection = self.selection.clone().cursors(self.doc.slice(..)),
             "Alt-;" => self.selection = self.selection.clone().transform(|range| range.flip()),
             "Alt-s" => {
@@ -660,6 +672,73 @@ impl Session {
         }
         self.normalize();
         action
+    }
+
+    // Adapted from helix-term::commands::{indent, unindent} (MPL-2.0).
+    fn change_indent(&mut self, increase: bool, count: usize, action: &mut Action) {
+        let text = self.doc.slice(..);
+        let lines = self
+            .selection
+            .line_ranges(text)
+            .flat_map(|(first, last)| first..=last);
+        let transaction = if increase {
+            let unit = self.indent_style.as_str();
+            let mut indentation = String::new();
+            if !unit
+                .len()
+                .checked_mul(count)
+                .is_some_and(|bytes| indentation.try_reserve_exact(bytes).is_ok())
+            {
+                action.message = Some("Not enough memory to indent the selection");
+                return;
+            }
+            for _ in 0..count {
+                indentation.push_str(unit);
+            }
+            let indentation = Tendril::from(indentation);
+            Transaction::change(
+                &self.doc,
+                lines.filter_map(|line| {
+                    if text
+                        .line(line)
+                        .chunks()
+                        .all(|chunk| chunk.trim().is_empty())
+                    {
+                        return None;
+                    }
+                    let start = text.line_to_char(line);
+                    Some((start, start, Some(indentation.clone())))
+                }),
+            )
+        } else {
+            let tab_width = self.tab_width;
+            let indent_width = self
+                .indent_style
+                .indent_width(tab_width)
+                .saturating_mul(count);
+            Transaction::change(
+                &self.doc,
+                lines.filter_map(|line| {
+                    let mut width = 0;
+                    let mut removed = 0;
+                    for ch in text.line(line).chars() {
+                        match ch {
+                            ' ' => width += 1,
+                            '\t' => width = (width / tab_width + 1) * tab_width,
+                            _ => break,
+                        }
+                        removed += 1;
+                        if width >= indent_width {
+                            break;
+                        }
+                    }
+                    let start = text.line_to_char(line);
+                    (removed > 0).then_some((start, start + removed, None))
+                }),
+            )
+        };
+        action.changes = self.edit(transaction);
+        self.mode = Mode::Normal;
     }
 
     // Adapted from helix-term's extend_line_below and line bounds commands (MPL-2.0).

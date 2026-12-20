@@ -1,4 +1,4 @@
-# Invoked in a fresh directory containing input.txt and hx.toml.
+# Invoked in a fresh directory containing the fixture and hx.toml.
 set timeout 10
 set executable [lindex $argv 0]
 set input [lindex $argv 1]
@@ -8,11 +8,10 @@ set env(TERM) xterm-256color
 set stty_init "rows 24 columns 100"
 log_user [info exists env(HELIX_POC_DEBUG)]
 spawn $executable --config hx.toml --log hx.log $input
-expect {
-    -re {input\.txt} {}
-    timeout { puts stderr "hx did not open the fixture: $expect_out(buffer)"; exit 1 }
+set filename [lindex [split $input :] 0]
+expect -ex $filename {} \
+    timeout { puts stderr "hx did not open the fixture: $expect_out(buffer)"; exit 1 } \
     eof { puts stderr "hx exited before opening the fixture"; exit 1 }
-}
 foreach key $keys {
     send -- $key
     # Give crossterm time to distinguish a bare Escape from an Alt prefix.
