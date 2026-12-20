@@ -45,6 +45,7 @@ comparison.
 With Zig and the WASI Rust target installed, the optional build links the JSON,
 JavaScript, TypeScript and TSX grammars pinned by `hx 25.07.1`. Both editors
 support `Alt-o`, `Alt-i`, `Alt-n`, `Alt-p` and grammar-backed text objects.
+CI and the WASM alpha release workflow use this build.
 
 ```sh
 rustup target add wasm32-wasip1

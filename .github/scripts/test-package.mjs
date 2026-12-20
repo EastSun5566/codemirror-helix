@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -48,6 +56,17 @@ execFileSync("npm", ["run", "typecheck"], {
 const css = join(consumerDirectory, "node_modules/codemirror-helix-cm5/dist/style.css");
 if (!existsSync(css)) {
   throw new Error("Published package is missing the style.css export");
+}
+if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
+  const source = readFileSync(
+    join(root, "experiments/helix-wasm/target/wasm32-wasip1/release/helix_wasm_poc.wasm"),
+  );
+  const packed = readFileSync(
+    join(consumerDirectory, "node_modules/codemirror-helix-core/dist/helix.wasm"),
+  );
+  if (!packed.equals(source)) {
+    throw new Error("The tarball does not contain the tested syntax-enabled Helix WASM");
+  }
 }
 execFileSync("node", ["verify-wasm.mjs"], { cwd: consumerDirectory, stdio: "inherit" });
 execFileSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build"], {

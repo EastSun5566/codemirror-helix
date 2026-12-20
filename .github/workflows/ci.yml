@@ -25,6 +25,8 @@ jobs:
 
   build-lint-test:
     runs-on: ubuntu-latest
+    env:
+      HELIX_WASM_SYNTAX: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,9 +34,16 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: rustup target add wasm32-unknown-unknown
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: "0.17.1"
+          use-cache: false
+      - run: rustup target add wasm32-unknown-unknown wasm32-wasip1
       - run: sudo apt-get update && sudo apt-get install -y expect
-      - run: sh experiments/helix-wasm/build.sh
+      - name: Build both Helix WASM variants
+        run: |
+          HELIX_WASM_SYNTAX='' sh experiments/helix-wasm/build.sh
+          sh experiments/helix-wasm/build.sh
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
