@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
 use helix_core::{
-    Range, Rope, RopeSlice, Selection, Tendril, Transaction, graphemes,
+    LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
+    Tendril, Transaction,
+    chars::char_is_whitespace,
+    comment, graphemes,
     history::{History, State},
-    indent::{IndentStyle, auto_detect_indent_style},
-    line_ending::line_end_char_index,
+    indent::{IndentStyle, auto_detect_indent_style, indent_level_for_line},
+    line_ending::{auto_detect_line_ending, line_end_char_index, str_is_line_ending},
     movement::{self, Direction, Movement},
     textobject::{self, TextObject},
+    unicode::segmentation::UnicodeSegmentation,
 };
 use helix_stdx::rope::{self, RopeSliceExt};
 use serde::{Deserialize, Serialize};
@@ -175,6 +179,7 @@ pub struct Session {
     line_comment: Option<String>,
     indent_style: IndentStyle,
     tab_width: usize,
+    line_ending: LineEnding,
     #[cfg(target_os = "wasi")]
     syntax: Option<crate::syntax::SyntaxSession>,
 }
@@ -189,6 +194,7 @@ impl Session {
             _ => (IndentStyle::Tabs, 4),
         };
         let indent_style = auto_detect_indent_style(&doc).unwrap_or(default_indent);
+        let line_ending = auto_detect_line_ending(&doc).unwrap_or(NATIVE_LINE_ENDING);
         #[cfg(target_os = "wasi")]
         let syntax = crate::syntax::SyntaxSession::new(init.language.as_deref(), &doc);
         let mut session = Self {
@@ -216,6 +222,7 @@ impl Session {
                 }),
             indent_style,
             tab_width,
+            line_ending,
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -240,8 +247,10 @@ impl Session {
                 self.awaiting_register = false;
                 self.match_prefix = None;
                 self.pending_prompt = None;
-                self.normal_mode();
-                Action::default()
+                Action {
+                    changes: self.normal_mode(),
+                    ..Action::default()
+                }
             }
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
@@ -357,7 +366,12 @@ impl Session {
     // Adapted from helix-view::editor::enter_normal_mode and helix-term's
     // insert_mode/append_mode (MPL-2.0). The host renders insert mode as
     // carets, but Rust keeps the block-cursor selection.
-    fn normal_mode(&mut self) {
+    fn normal_mode(&mut self) -> Vec<Edit> {
+        let changes = if self.mode == Mode::Insert {
+            self.clear_unused_indent()
+        } else {
+            Vec::new()
+        };
         if self.appending {
             let text = self.doc.slice(..);
             self.selection = self.selection.clone().transform(|range| {
@@ -376,6 +390,39 @@ impl Session {
             self.history
                 .commit_revision(&transaction.with_selection(self.selection.clone()), &start);
         }
+        changes
+    }
+
+    // Adapted from helix-view::editor::try_restore_indent (MPL-2.0).
+    fn clear_unused_indent(&mut self) -> Vec<Edit> {
+        if self.selection.len() != 1 {
+            return Vec::new();
+        }
+        let Some((_, transaction)) = &self.pending_history else {
+            return Vec::new();
+        };
+        let [
+            Operation::Retain(start),
+            Operation::Insert(insert),
+            Operation::Retain(_),
+        ] = transaction.changes().changes()
+        else {
+            return Vec::new();
+        };
+        let text = self.doc.slice(..);
+        let range = self.selection.primary();
+        let pos = range.cursor(text);
+        let mut inserted = insert.graphemes(true);
+        if start + insert.len() != pos
+            || pos != line_end_char_index(&text, range.cursor_line(text))
+            || !inserted.next().is_some_and(str_is_line_ending)
+            || !inserted.all(|grapheme| grapheme.chars().all(char_is_whitespace))
+        {
+            return Vec::new();
+        }
+        let from = text.line_to_char(range.cursor_line(text));
+        let transaction = Transaction::change(&self.doc, [(from, pos, None)].into_iter());
+        self.edit(transaction)
     }
 
     fn insert(&mut self, after: bool) -> Vec<Edit> {
@@ -395,7 +442,7 @@ impl Session {
             .last()
             .is_some_and(|range| !range.is_empty() && range.to() == end);
         let edits = if needs_newline {
-            let ending = helix_core::NATIVE_LINE_ENDING.as_str();
+            let ending = self.line_ending.as_str();
             self.edit(Transaction::change(
                 &self.doc,
                 [(end, end, Some(ending.into()))].into_iter(),
@@ -414,6 +461,92 @@ impl Session {
         edits
     }
 
+    // Adapted from helix-term::commands::open (MPL-2.0).
+    fn open_line(&mut self, above: bool, count: usize) -> Result<Vec<Edit>, &'static str> {
+        const ERROR: &str = "Not enough memory to open the selected lines";
+        let text = self.doc.slice(..);
+        let ending = self.line_ending.as_str();
+        let ending_width = self.line_ending.len_chars();
+        let mut changes = Vec::with_capacity(self.selection.len());
+        let mut ranges: SmallVec<_> = SmallVec::new();
+        ranges
+            .try_reserve_exact(self.selection.len().checked_mul(count).ok_or(ERROR)?)
+            .map_err(|_| ERROR)?;
+        let mut offset = 0;
+
+        for range in &self.selection {
+            let current_line = text.char_to_line(if above {
+                range.from()
+            } else {
+                graphemes::prev_grapheme_boundary(text, range.to())
+            });
+            let new_line = if above {
+                current_line
+            } else {
+                current_line + 1
+            };
+            let preceding_line = new_line.saturating_sub(1);
+            let insert_at = if new_line == 0 {
+                0
+            } else {
+                line_end_char_index(&text, preceding_line)
+            };
+            let token = self.line_comment.as_deref().filter(|token| {
+                !token.is_empty()
+                    && comment::get_comment_token(text, std::slice::from_ref(token), current_line)
+                        .is_some()
+            });
+            let line = text.line(current_line);
+            let mut prefix =
+                if let (Some(_), Some(indent_end)) = (token, line.first_non_whitespace_char()) {
+                    line.slice(..indent_end).to_string()
+                } else {
+                    self.indent_for_open_line(current_line, preceding_line, insert_at)
+                };
+            if let Some(token) = token {
+                prefix.push_str(token);
+                prefix.push(' ');
+            }
+
+            let prefix_width = prefix.chars().count();
+            let pos = offset + insert_at + prefix_width;
+            let (unit, first_cursor) = if new_line == 0 {
+                (prefix + ending, pos)
+            } else {
+                (ending.to_owned() + prefix.as_str(), pos + ending_width)
+            };
+            let insertion = repeat_text(&unit, count).ok_or(ERROR)?;
+            let line_width = ending_width + prefix_width;
+            ranges.extend((0..count).map(|i| Range::point(first_cursor + i * line_width)));
+            offset += count * line_width;
+            changes.push((insert_at, insert_at, Some(insertion.into())));
+        }
+
+        let transaction = Transaction::change(&self.doc, changes.into_iter())
+            .with_selection(Selection::new(ranges, self.selection.primary_index()));
+        self.mode = Mode::Insert;
+        self.appending = false;
+        Ok(self.edit(transaction))
+    }
+
+    fn indent_for_open_line(&self, current: usize, _preceding: usize, _insert_at: usize) -> String {
+        let text = self.doc.slice(..);
+        #[cfg(target_os = "wasi")]
+        if let Some(syntax) = &self.syntax {
+            return syntax.indent_for_open_line(
+                text,
+                &self.indent_style,
+                self.tab_width,
+                _preceding,
+                _insert_at,
+                current,
+            );
+        }
+        let width = self.indent_style.indent_width(self.tab_width);
+        let levels = indent_level_for_line(text.line(current), self.tab_width, width);
+        self.indent_style.as_str().repeat(levels)
+    }
+
     fn key(&mut self, key: &str, viewport: Option<Viewport>) -> Action {
         if self.mode != Mode::Insert || key == "Escape" {
             self.pending_paste = None;
@@ -423,7 +556,7 @@ impl Session {
             ..Action::default()
         };
         if key == "Escape" {
-            self.normal_mode();
+            action.changes = self.normal_mode();
             self.count = None;
             self.awaiting_register = false;
             self.register = None;
@@ -548,6 +681,10 @@ impl Session {
                 }
             }
             "i" | "a" => action.changes = self.insert(key == "a"),
+            "o" | "O" => match self.open_line(key == "O", count) {
+                Ok(changes) => action.changes = changes,
+                Err(message) => action.message = Some(message),
+            },
             "m" => self.match_prefix = Some(MatchPrefix::Start(count)),
             "Ctrl-c" => {
                 let edit = helix_core::comment::toggle_line_comments(
@@ -682,19 +819,10 @@ impl Session {
             .line_ranges(text)
             .flat_map(|(first, last)| first..=last);
         let transaction = if increase {
-            let unit = self.indent_style.as_str();
-            let mut indentation = String::new();
-            if !unit
-                .len()
-                .checked_mul(count)
-                .is_some_and(|bytes| indentation.try_reserve_exact(bytes).is_ok())
-            {
+            let Some(indentation) = repeat_text(self.indent_style.as_str(), count) else {
                 action.message = Some("Not enough memory to indent the selection");
                 return;
-            }
-            for _ in 0..count {
-                indentation.push_str(unit);
-            }
+            };
             let indentation = Tendril::from(indentation);
             Transaction::change(
                 &self.doc,
@@ -1149,6 +1277,17 @@ fn encode_edits(doc: &Rope, transaction: &Transaction) -> Vec<Edit> {
             insert: insert.unwrap_or_default().to_string(),
         })
         .collect()
+}
+
+fn repeat_text(text: &str, count: usize) -> Option<String> {
+    let mut repeated = String::new();
+    repeated
+        .try_reserve_exact(text.len().checked_mul(count)?)
+        .ok()?;
+    for _ in 0..count {
+        repeated.push_str(text);
+    }
+    Some(repeated)
 }
 
 fn search_regex(query: &str) -> Option<rope::Regex> {

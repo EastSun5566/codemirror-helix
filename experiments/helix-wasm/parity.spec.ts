@@ -32,6 +32,7 @@ interface Fixture {
 
 const words = "one two three\n";
 const lines = "alpha\n  beta\n \n🙂 gamma\nomega\n";
+const indented = "root\n  inside\nnext\n";
 const cases: Fixture[] = [
   { text: "move to     test\n", start: [1, 6], keys: "w" },
   { text: "move to     test\n", start: [1, 13], keys: "b" },
@@ -106,6 +107,30 @@ const cases: Fixture[] = [
   { text: lines, start: [1, 3], keys: "%2>uU" },
   { text: "root\n  nested\n\t\t\n\n", start: [1, 2], keys: "%<" },
   { text: "root\n  nested\n  tail\n", start: [1, 2], keys: "%<>" },
+  { text: indented, start: [2, 4], keys: ["o", "h", "i", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["o", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["O", "Z", "Escape"] },
+  { text: "  first\nsecond", start: [1, 4], keys: ["O", "Z", "Escape", "u", "U"] },
+  { text: "", start: [1, 1], keys: ["o", "Z", "Escape", "u"] },
+  { text: "last", start: [1, 2], keys: ["o", "Z", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["2", "o", "Z", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["2", "O", "Escape"] },
+  {
+    text: "aa aa\nspare\naa\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "o", "Z", "Escape"],
+  },
+  {
+    text: "one\n two\nthree\n",
+    start: [1, 2],
+    keys: ["v", "j", "Alt-;", "o", "Z", "Escape"],
+  },
+  {
+    text: "if (ready) {\n  // comment\n}\n",
+    language: "javascript",
+    start: [2, 7],
+    keys: ["o", "Z", "Escape"],
+  },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],
@@ -120,6 +145,19 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   const middle = json.indexOf("20") + 1;
   const last = json.indexOf("30") + 1;
   cases.push(
+    { text: "{\n}\n", language: "json", start: [1, 1], keys: ["o", "Z", "Escape"] },
+    {
+      text: "if (ready) {\n}\n",
+      language: "javascript",
+      start: [1, 4],
+      keys: ["o", "Z", "Escape"],
+    },
+    {
+      text: "if (ready) {\n}\n",
+      language: "javascript",
+      start: [2, 1],
+      keys: ["O", "Z", "Escape"],
+    },
     {
       text: json,
       language: "json",

@@ -1,8 +1,10 @@
 use std::sync::LazyLock;
 
 use helix_core::{
-    ChangeSet, Range, Rope, RopeSlice, Selection, Syntax, object,
-    syntax::Loader,
+    ChangeSet, Range, Rope, RopeSlice, Selection, Syntax,
+    indent::{self, IndentStyle},
+    object,
+    syntax::{Loader, config::IndentationHeuristic},
     textobject::{self, TextObject},
 };
 
@@ -60,6 +62,28 @@ impl SyntaxSession {
 
     pub fn tree(&self) -> &Syntax {
         &self.syntax
+    }
+
+    pub fn indent_for_open_line(
+        &self,
+        text: RopeSlice,
+        style: &IndentStyle,
+        tab_width: usize,
+        preceding_line: usize,
+        insert_at: usize,
+        current_line: usize,
+    ) -> String {
+        indent::indent_for_newline(
+            &LOADER,
+            Some(&self.syntax),
+            &IndentationHeuristic::default(),
+            style,
+            tab_width,
+            text,
+            preceding_line,
+            insert_at,
+            current_line,
+        )
     }
 
     pub fn text_object(
