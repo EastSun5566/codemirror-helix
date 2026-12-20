@@ -461,6 +461,36 @@ impl Session {
         edits
     }
 
+    // Adapted from helix-term::commands::insert_with_indent (MPL-2.0).
+    fn insert_at_line_boundary(&mut self, at_end: bool) -> Vec<Edit> {
+        let text = self.doc.slice(..);
+        let mut offset = 0;
+        let mut ranges = SmallVec::with_capacity(self.selection.len());
+        let transaction = Transaction::change_by_selection(&self.doc, &self.selection, |range| {
+            let line = range.cursor_line(text);
+            let start = text.line_to_char(line);
+            let end = line_end_char_index(&text, line);
+            if start == end {
+                let indent = self.indent_for_newline(line, line, start);
+                offset += indent.chars().count();
+                ranges.push(Range::point(start + offset));
+                return (start, start, Some(indent.into()));
+            }
+
+            let cursor = if at_end {
+                end
+            } else {
+                start + text.line(line).first_non_whitespace_char().unwrap_or(0)
+            };
+            ranges.push(Range::point(cursor + offset));
+            (start, start, None)
+        })
+        .with_selection(Selection::new(ranges, self.selection.primary_index()));
+        self.mode = Mode::Insert;
+        self.appending = false;
+        self.edit(transaction)
+    }
+
     // Adapted from helix-term::commands::open (MPL-2.0).
     fn open_line(&mut self, above: bool, count: usize) -> Result<Vec<Edit>, &'static str> {
         const ERROR: &str = "Not enough memory to open the selected lines";
@@ -501,7 +531,7 @@ impl Session {
                 if let (Some(_), Some(indent_end)) = (token, line.first_non_whitespace_char()) {
                     line.slice(..indent_end).to_string()
                 } else {
-                    self.indent_for_open_line(current_line, preceding_line, insert_at)
+                    self.indent_for_newline(current_line, preceding_line, insert_at)
                 };
             if let Some(token) = token {
                 prefix.push_str(token);
@@ -529,11 +559,11 @@ impl Session {
         Ok(self.edit(transaction))
     }
 
-    fn indent_for_open_line(&self, current: usize, _preceding: usize, _insert_at: usize) -> String {
+    fn indent_for_newline(&self, current: usize, _preceding: usize, _insert_at: usize) -> String {
         let text = self.doc.slice(..);
         #[cfg(target_os = "wasi")]
         if let Some(syntax) = &self.syntax {
-            return syntax.indent_for_open_line(
+            return syntax.indent_for_newline(
                 text,
                 &self.indent_style,
                 self.tab_width,
@@ -681,6 +711,7 @@ impl Session {
                 }
             }
             "i" | "a" => action.changes = self.insert(key == "a"),
+            "I" | "A" => action.changes = self.insert_at_line_boundary(key == "A"),
             "o" | "O" => match self.open_line(key == "O", count) {
                 Ok(changes) => action.changes = changes,
                 Err(message) => action.message = Some(message),

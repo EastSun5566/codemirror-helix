@@ -131,6 +131,33 @@ const cases: Fixture[] = [
     start: [2, 7],
     keys: ["o", "Z", "Escape"],
   },
+  { text: indented, start: [2, 7], keys: ["I", "Z", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["A", "Z", "Escape"] },
+  { text: "  \nlast\n", start: [1, 2], keys: ["I", "Z", "Escape"] },
+  { text: "  \nlast\n", start: [1, 1], keys: ["A", "Z", "Escape"] },
+  { text: "  🙂 last", start: [1, 4], keys: ["I", "Z", "Escape"] },
+  { text: "last", start: [1, 2], keys: ["A", "Z", "Escape"] },
+  { text: "", start: [1, 1], keys: ["A", "Z", "Escape", "u"] },
+  {
+    text: "aa aa\n  aa\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "I", "Z", "Escape"],
+  },
+  {
+    text: "aa aa\n  aa\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "A", "Z", "Escape"],
+  },
+  {
+    text: "one\n two\nthree\n",
+    start: [1, 2],
+    keys: ["v", "j", "Alt-;", "I", "Z", "Escape"],
+  },
+  {
+    text: "one\n two\nthree\n",
+    start: [1, 2],
+    keys: ["3", "A", "Z", "Escape", "u", "U"],
+  },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],
@@ -145,6 +172,31 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   const middle = json.indexOf("20") + 1;
   const last = json.indexOf("30") + 1;
   cases.push(
+    { text: "{\n\n}\n", language: "json", start: [2, 1], keys: ["A", "Z", "Escape"] },
+    {
+      text: "if (ready) {\n\n}\n",
+      language: "javascript",
+      start: [2, 1],
+      keys: ["I", "Z", "Escape"],
+    },
+    {
+      text: "if (ready) {\n\n}\n",
+      language: "javascript",
+      start: [2, 1],
+      keys: ["A", "Z", "Escape", "u"],
+    },
+    {
+      text: "if (ready) {\n\n}\n",
+      language: "javascript",
+      start: [2, 1],
+      keys: ["I", "Escape"],
+    },
+    {
+      text: "if (ready) {\n\n}\n",
+      language: "javascript",
+      start: [1, 1],
+      keys: ["%", "Alt-s", "I", "Z", "Escape"],
+    },
     { text: "{\n}\n", language: "json", start: [1, 1], keys: ["o", "Z", "Escape"] },
     {
       text: "if (ready) {\n}\n",

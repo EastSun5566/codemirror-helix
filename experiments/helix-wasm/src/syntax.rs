@@ -64,7 +64,7 @@ impl SyntaxSession {
         &self.syntax
     }
 
-    pub fn indent_for_open_line(
+    pub fn indent_for_newline(
         &self,
         text: RopeSlice,
         style: &IndentStyle,
