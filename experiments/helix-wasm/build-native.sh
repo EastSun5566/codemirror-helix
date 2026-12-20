@@ -29,8 +29,6 @@ else
 fi
 cargo +stable build --locked --manifest-path "$native/Cargo.toml" -p helix-term --bin hx
 
-if [ "${HELIX_WASM_SYNTAX:-}" = json ]; then
-    grammar="$root/target/syntax/json/src"
-    mkdir -p "$native/runtime/grammars"
-    cc -O2 -shared -fPIC -I "$grammar" "$grammar/parser.c" -o "$native/runtime/grammars/json.so"
-fi
+case "${HELIX_WASM_SYNTAX:-}" in
+    1|json) sh ./build-grammars.sh native "$native/runtime/grammars" ;;
+esac

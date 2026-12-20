@@ -26,7 +26,8 @@ interface Fixture {
   register?: string;
   yank?: readonly string[];
   wrapWidth?: number;
-  language?: "json";
+  language?: "json" | "javascript";
+  syntaxFragment?: string;
 }
 
 const words = "one two three\n";
@@ -70,13 +71,19 @@ const cases: Fixture[] = [
   },
 ];
 
-if (process.env.HELIX_WASM_SYNTAX === "json") {
+if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   const json = '{"key":[10,20,30],"nested":{"other":true}}\n';
   const first = json.indexOf("10") + 1;
   const middle = json.indexOf("20") + 1;
   const last = json.indexOf("30") + 1;
   cases.push(
-    { text: json, language: "json", start: [1, first], keys: ["Alt-o"] },
+    {
+      text: json,
+      language: "json",
+      start: [1, first],
+      keys: ["Alt-o"],
+      syntaxFragment: "10",
+    },
     {
       text: json,
       language: "json",
@@ -90,7 +97,61 @@ if (process.env.HELIX_WASM_SYNTAX === "json") {
       text: json,
       language: "json",
       start: [1, first],
+      keys: "mae",
+      syntaxFragment: "10",
+    },
+    {
+      text: json,
+      language: "json",
+      start: [1, first],
       keys: ["%", "s", "0", "Enter", "Alt-;", "Alt-o"],
+    },
+  );
+
+  const fn = "function greet(name) {\n  return `hi ${name}`;\n}\n";
+  const array = "const values = [10, 20, 30];\n";
+  const embedded = 'const value = json`{"flags":[10,20]}`;\n';
+  cases.push(
+    {
+      text: fn,
+      language: "javascript",
+      start: [2, 16],
+      keys: ["Alt-o"],
+      syntaxFragment: "name",
+    },
+    {
+      text: fn,
+      language: "javascript",
+      start: [2, 16],
+      keys: ["Alt-o", "Alt-o", "Alt-i"],
+    },
+    {
+      text: array,
+      language: "javascript",
+      start: [1, array.indexOf("20") + 1],
+      keys: ["Alt-o", "Alt-n"],
+    },
+    {
+      text: array,
+      language: "javascript",
+      start: [1, array.indexOf("20") + 1],
+      keys: ["Alt-o", "Alt-p"],
+    },
+    { text: fn, language: "javascript", start: [2, 16], keys: ["d", "Alt-o"] },
+    {
+      text: embedded,
+      language: "javascript",
+      start: [1, embedded.indexOf("10") + 1],
+      keys: ["Alt-o", "Alt-o"],
+      syntaxFragment: "[10,20]",
+    },
+    { text: fn, language: "javascript", start: [2, 16], keys: "mif" },
+    { text: fn, language: "javascript", start: [2, 16], keys: "maf" },
+    {
+      text: array,
+      language: "javascript",
+      start: [1, array.indexOf("[") + 1],
+      keys: "mm",
     },
   );
 }
@@ -271,6 +332,16 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     const language = fixture.language?.toUpperCase() ?? "text";
     it(`matches hx ${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(fixture.text)}`, async () => {
       const expected = nativeResult(fixture, probe);
+      if (fixture.syntaxFragment !== undefined) {
+        if ("selections" in expected) {
+          const { anchor, head } = expected.selections[expected.mainIndex];
+          expect(
+            expected.doc.slice(Math.min(anchor, head), Math.max(anchor, head)),
+          ).toEqual(fixture.syntaxFragment);
+        } else {
+          expect(expected.fragments[0]).toEqual(fixture.syntaxFragment);
+        }
+      }
       await browser.execute(
         (text, cursor, wrapWidth, language) =>
           window.helixWasmPoc.reset(

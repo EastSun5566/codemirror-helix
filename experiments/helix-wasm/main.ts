@@ -42,9 +42,13 @@ async function start() {
     });
   }
 
-  if (new URLSearchParams(location.search).get("language") === "json") {
+  const language = new URLSearchParams(location.search).get("language");
+  if (language === "json") {
     const json = '{"key": [1, 2], "other": true}\n';
     reset(json, json.indexOf("1"), undefined, "json");
+  } else if (language === "javascript") {
+    const javascript = "function greet(name) {\n  return `hi ${name}`;\n}\n";
+    reset(javascript, javascript.lastIndexOf("name"), undefined, "javascript");
   } else {
     reset("move to     test\n", 5);
   }

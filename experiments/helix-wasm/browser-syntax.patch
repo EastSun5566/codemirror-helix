@@ -20,7 +20,7 @@
  pub use tree_house::Language;
 --- a/helix-core/src/syntax.rs
 +++ b/helix-core/src/syntax.rs
-@@ -188,10 +188,21 @@
+@@ -188,9 +188,38 @@
      });
  }
  
@@ -28,20 +28,37 @@
  pub fn read_query(lang: &str, query_filename: &str) -> String {
      tree_house::read_query(lang, |language| {
          helix_loader::grammar::load_runtime_file(language, query_filename).unwrap_or_default()
-     })
++    })
 +}
 +
 +#[cfg(target_os = "wasi")]
 +pub fn read_query(lang: &str, query_filename: &str) -> String {
-+    match (lang, query_filename) {
-+        ("json", "highlights.scm") => include_str!("../../runtime/queries/json/highlights.scm"),
-+        ("json", "indents.scm") => include_str!("../../runtime/queries/json/indents.scm"),
-+        ("json", "textobjects.scm") => include_str!("../../runtime/queries/json/textobjects.scm"),
-+        _ => "",
-+    }.into()
++    macro_rules! queries {
++        ($language:literal, $($file:literal),+ $(,)?) => {
++            match query_filename {
++                $($file => include_str!(concat!("../../runtime/queries/", $language, "/", $file)),)+
++                _ => "",
++            }
++        };
++    }
++
++    tree_house::read_query(lang, |language| {
++        match language {
++            "json" => queries!("json", "highlights.scm", "indents.scm", "textobjects.scm"),
++            "javascript" => queries!(
++                "javascript", "highlights.scm", "indents.scm", "injections.scm", "locals.scm",
++                "textobjects.scm",
++            ),
++            "ecma" => queries!(
++                "ecma", "highlights.scm", "indents.scm", "injections.scm", "locals.scm",
++                "textobjects.scm",
++            ),
++            "_javascript" => queries!("_javascript", "highlights.scm", "locals.scm"),
++            _ => "",
++        }.into()
+     })
  }
  
- #[derive(Debug, Default)]
 --- a/helix-loader/src/grammar.rs
 +++ b/helix-loader/src/grammar.rs
 @@ -60,9 +60,18 @@
@@ -57,7 +74,7 @@
 +#[cfg(target_os = "wasi")]
  pub fn get_language(name: &str) -> Result<Option<Grammar>> {
 -    unimplemented!()
-+    if name == "json" {
++    if matches!(name, "json" | "javascript") {
 +        Ok(Some(unsafe { Grammar::new(name, Path::new(name)) }?))
 +    } else {
 +        Ok(None)

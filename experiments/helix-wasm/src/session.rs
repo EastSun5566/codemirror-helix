@@ -658,6 +658,8 @@ impl Session {
     // Adapted from helix-term::commands::select_textobject and match_brackets (MPL-2.0).
     fn match_command(&mut self, prefix: MatchPrefix, key: &str, action: &mut Action) {
         let text = self.doc.slice(..);
+        #[cfg(target_os = "wasi")]
+        let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
         match prefix {
             MatchPrefix::Start(count) => match key {
                 "i" => self.match_prefix = Some(MatchPrefix::Object(TextObject::Inside, count)),
@@ -665,11 +667,22 @@ impl Session {
                 "m" => {
                     let extend = self.mode == Mode::Select;
                     self.selection = self.selection.clone().transform(|range| {
-                        helix_core::match_brackets::find_matching_bracket_plaintext(
-                            text,
-                            range.cursor(text),
-                        )
-                        .map_or(range, |pos| range.put_cursor(text, pos, extend))
+                        let pos = range.cursor(text);
+                        #[cfg(target_os = "wasi")]
+                        let matched = match syntax {
+                            Some(syntax) => {
+                                helix_core::match_brackets::find_matching_bracket_fuzzy(
+                                    syntax, text, pos,
+                                )
+                            }
+                            None => helix_core::match_brackets::find_matching_bracket_plaintext(
+                                text, pos,
+                            ),
+                        };
+                        #[cfg(not(target_os = "wasi"))]
+                        let matched =
+                            helix_core::match_brackets::find_matching_bracket_plaintext(text, pos);
+                        matched.map_or(range, |pos| range.put_cursor(text, pos, extend))
                     });
                 }
                 _ => action.handled = false,
@@ -679,22 +692,50 @@ impl Session {
                 else {
                     return;
                 };
+                let object_name = match character {
+                    'f' => Some("function"),
+                    'a' => Some("parameter"),
+                    't' => Some("class"),
+                    'c' => Some("comment"),
+                    'e' => Some("entry"),
+                    'T' => Some("test"),
+                    _ => None,
+                };
+                if let Some(_object_name) = object_name {
+                    #[cfg(target_os = "wasi")]
+                    if let Some(syntax) = &self.syntax {
+                        self.selection = self.selection.clone().transform(|range| {
+                            syntax.text_object(text, range, kind, _object_name, count)
+                        });
+                        self.normalize();
+                        return;
+                    }
+                    action.message = Some("This text object requires a Helix Tree-sitter grammar");
+                    return;
+                }
                 self.selection = self.selection.clone().transform(|range| match character {
                     'w' | 'W' => {
                         textobject::textobject_word(text, range, kind, count, character == 'W')
                     }
                     'p' => textobject::textobject_paragraph(text, range, kind, count),
+                    #[cfg(target_os = "wasi")]
+                    'm' => textobject::textobject_pair_surround_closest(
+                        syntax, text, range, kind, count,
+                    ),
+                    #[cfg(not(target_os = "wasi"))]
                     'm' => {
                         textobject::textobject_pair_surround_closest(None, text, range, kind, count)
                     }
+                    #[cfg(target_os = "wasi")]
+                    ch if !ch.is_ascii_alphanumeric() => {
+                        textobject::textobject_pair_surround(syntax, text, range, kind, ch, count)
+                    }
+                    #[cfg(not(target_os = "wasi"))]
                     ch if !ch.is_ascii_alphanumeric() => {
                         textobject::textobject_pair_surround(None, text, range, kind, ch, count)
                     }
                     _ => range,
                 });
-                if matches!(character, 'f' | 'a' | 't' | 'c' | 'e' | 'T') {
-                    action.message = Some("This text object requires a Helix Tree-sitter grammar");
-                }
             }
         }
         self.normalize();

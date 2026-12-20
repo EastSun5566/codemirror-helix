@@ -1,6 +1,10 @@
 use std::sync::LazyLock;
 
-use helix_core::{ChangeSet, Rope, RopeSlice, Selection, Syntax, object, syntax::Loader};
+use helix_core::{
+    ChangeSet, Range, Rope, RopeSlice, Selection, Syntax, object,
+    syntax::Loader,
+    textobject::{self, TextObject},
+};
 
 static LOADER: LazyLock<Loader> = LazyLock::new(|| {
     let config = toml::from_str(
@@ -8,11 +12,18 @@ static LOADER: LazyLock<Loader> = LazyLock::new(|| {
 [[language]]
 name = "json"
 scope = "source.json"
+injection-regex = "json"
 file-types = ["json"]
+
+[[language]]
+name = "javascript"
+scope = "source.js"
+injection-regex = "(js|javascript)"
+file-types = ["js", "mjs", "cjs"]
 "#,
     )
     .expect("the bundled JSON language config is valid");
-    Loader::new(config).expect("the bundled JSON language has valid file types")
+    Loader::new(config).expect("the bundled languages have valid file types")
 });
 
 pub struct SyntaxSession {
@@ -33,6 +44,21 @@ impl SyntaxSession {
         self.syntax
             .update(before.slice(..), after.slice(..), changes, &LOADER)
             .is_ok()
+    }
+
+    pub fn tree(&self) -> &Syntax {
+        &self.syntax
+    }
+
+    pub fn text_object(
+        &self,
+        text: RopeSlice,
+        range: Range,
+        kind: TextObject,
+        name: &str,
+        count: usize,
+    ) -> Range {
+        textobject::textobject_treesitter(text, range, kind, name, &self.syntax, &LOADER, count)
     }
 
     // Adapted from helix-term's syntax selection commands (MPL-2.0).

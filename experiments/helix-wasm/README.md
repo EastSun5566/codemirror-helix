@@ -40,20 +40,20 @@ With `hx 25.07.1` on PATH, `npm run test:wasm` can also run using observable
 terminal results. The native probe adds exact range, primary index and register
 comparison.
 
-## JSON syntax preview
+## Syntax preview
 
-With Zig and the WASI Rust target installed, the optional build links the same
-[JSON grammar revision](https://github.com/tree-sitter/tree-sitter-json/tree/73076754005a460947cafe8e03a8cf5fa4fa2938)
-used by `hx 25.07.1`. Both editors run Helix's native syntax selection commands
-for JSON, including `Alt-o`, `Alt-i`, `Alt-n` and `Alt-p`.
+With Zig and the WASI Rust target installed, the optional build links the JSON
+and JavaScript grammars pinned by `hx 25.07.1`. Both editors support `Alt-o`,
+`Alt-i`, `Alt-n`, `Alt-p` and grammar-backed text objects. The JavaScript tests
+also cover template strings and embedded JSON.
 
 ```sh
 rustup target add wasm32-wasip1
-export HELIX_WASM_SYNTAX=json
+export HELIX_WASM_SYNTAX=1
 npm run build:wasm
 sh experiments/helix-wasm/build-native.sh
 ```
 
-Open the demo with `?language=json`, or pass `config: { "editor.language": "json" }`
-to either WASM binding. Use the native parity command above with
-`HELIX_WASM_SYNTAX=json` to include JSON cases. The grammar is MIT-licensed.
+Open the demo with `?language=json` or `?language=javascript`. In either WASM
+binding, set `config["editor.language"]` to the document language. Run the native
+parity command above with `HELIX_WASM_SYNTAX=1` to include syntax cases.
