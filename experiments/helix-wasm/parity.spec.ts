@@ -185,6 +185,29 @@ const cases: Fixture[] = [
     start: [1, 6],
     keys: ["A", "Enter", "Escape"],
   },
+  { text: indented, start: [2, 3], keys: ["i", "Backspace", "Escape"] },
+  {
+    text: "root\n  inside\n    more\n",
+    start: [3, 4],
+    keys: ["i", "Backspace", "Escape"],
+  },
+  { text: "root\n\tinside\n", start: [2, 2], keys: ["i", "Backspace", "Escape"] },
+  { text: "{}\n", start: [1, 2], keys: ["i", "Backspace", "Escape"] },
+  { text: "a👍🏽z\n", start: [1, 3], keys: ["i", "Backspace", "Escape"] },
+  { text: "one\ntwo\n", start: [2, 1], keys: ["i", "Backspace", "Escape"] },
+  { text: "a👍🏽z\n", start: [1, 2], keys: ["i", "Delete", "Escape"] },
+  { text: "one\ntwo\n", start: [1, 2], keys: ["A", "Ctrl-d", "Escape"] },
+  { text: "last", start: [1, 3], keys: ["a", "Delete", "Escape"] },
+  { text: "last", start: [1, 2], keys: ["A", "Delete", "Escape"] },
+  { text: "last", start: [1, 1], keys: ["i", "Backspace", "Escape"] },
+  { text: words, start: [1, 3], keys: ["A", "Ctrl-w", "Escape"] },
+  { text: words, start: [1, 5], keys: ["i", "Alt-d", "Escape"] },
+  {
+    text: "aa aa\n  aa\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "i", "Delete", "Escape", "u", "U"],
+  },
+  { text: words, start: [1, 3], keys: ["A", "Alt-Backspace", "Escape", "u"] },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],
@@ -428,8 +451,19 @@ const languageExtensions = {
 const terminalKeys: Readonly<Record<string, string | undefined>> = {
   Escape: "\x1b",
   Enter: "\r",
+  Backspace: "\x7f",
+  Delete: "\x1b[3~",
   "Ctrl-c": "\x03",
+  "Ctrl-d": "\x04",
   "Ctrl-j": "\n",
+  "Ctrl-w": "\x17",
+  "Alt-Backspace": "\x1b\x7f",
+};
+const browserKeys: Readonly<Record<string, string | undefined>> = {
+  Escape: Key.Escape,
+  Enter: Key.Enter,
+  Backspace: Key.Backspace,
+  Delete: Key.Delete,
 };
 
 function nativeResult(fixture: Fixture, executable?: string) {
@@ -445,8 +479,9 @@ function nativeResult(fixture: Fixture, executable?: string) {
       join(cwd, "hx.toml"),
       "[editor]\ninsert-final-newline = false\nauto-format = false\n" + wrapping,
     );
-    const keys = [...fixture.keys].map((key) =>
-      key.startsWith("Alt-") ? "\x1b" + key.slice(4) : (terminalKeys[key] ?? key),
+    const keys = [...fixture.keys].map(
+      (key) =>
+        terminalKeys[key] ?? (key.startsWith("Alt-") ? "\x1b" + key.slice(4) : key),
     );
     const output = join(cwd, "probe.json");
     execFileSync(
@@ -495,12 +530,12 @@ async function press(key: string) {
     await browser
       .action("key")
       .down(special)
-      .down(character)
-      .up(character)
+      .down(browserKeys[character] ?? character)
+      .up(browserKeys[character] ?? character)
       .up(special)
       .perform();
   } else {
-    await browser.keys(key === "Escape" ? Key.Escape : key === "Enter" ? Key.Enter : key);
+    await browser.keys(browserKeys[key] ?? key);
   }
 }
 

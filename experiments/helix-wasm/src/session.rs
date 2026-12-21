@@ -610,6 +610,91 @@ impl Session {
         self.edit(transaction)
     }
 
+    // Adapted from helix-term::commands::insert::delete_char_backward (MPL-2.0).
+    fn backspace_range(&self, text: RopeSlice, range: &Range) -> (usize, usize) {
+        let cursor = range.cursor(text);
+        if cursor == 0 {
+            return (0, 0);
+        }
+        let previous = graphemes::prev_grapheme_boundary(text, cursor);
+        let line_start = text.line_to_char(range.cursor_line(text));
+        let prefix = text.slice(line_start..cursor);
+        if line_start < cursor && prefix.chars().all(|ch| matches!(ch, ' ' | '\t')) {
+            if text.char(cursor - 1) == '\t' {
+                return (previous, cursor);
+            }
+            let width: usize = prefix
+                .chars()
+                .map(|ch| if ch == '\t' { self.tab_width } else { 1 })
+                .sum();
+            let level = self.indent_style.indent_width(self.tab_width);
+            let to_remove = 1 + (width - 1) % level;
+            let mut trailing = text.chars_at(cursor);
+            let spaces = (0..to_remove)
+                .take_while(|_| trailing.prev() == Some(' '))
+                .count();
+            return (cursor - spaces, cursor);
+        }
+
+        let paired = range.is_single_grapheme(text)
+            && text
+                .get_char(cursor)
+                .is_some_and(|next| DEFAULT_PAIRS.contains(&(text.char(cursor - 1), next)));
+        let end = if paired {
+            graphemes::next_grapheme_boundary(text, cursor)
+        } else {
+            cursor
+        };
+        (previous, end)
+    }
+
+    // Adapted from helix-term's insert-mode character and word deletion (MPL-2.0).
+    fn delete_in_insert(&mut self, direction: Direction, word: bool) -> Vec<Edit> {
+        let text = self.doc.slice(..);
+        let forward = direction == Direction::Forward;
+        let mut forward_ranges = SmallVec::new();
+        let mut append_newline = false;
+        let mut transaction =
+            Transaction::delete_by_selection(&self.doc, &self.selection, |range| {
+                let cursor = range.cursor(text);
+                if forward {
+                    let end = if word {
+                        movement::move_next_word_end(text, *range, 1).to()
+                    } else {
+                        graphemes::next_grapheme_boundary(text, cursor)
+                    };
+                    let mut preserved = *range;
+                    if range.head > range.anchor {
+                        append_newline |= end == text.len_chars();
+                        preserved.head += 1;
+                    }
+                    forward_ranges.push(preserved);
+                    (cursor, end)
+                } else if word {
+                    let start = movement::move_prev_word_start(text, *range, 1).from();
+                    let mut removed = Range::new(start, cursor);
+                    // Exclude the block cursor from the deletion unless it is at EOF.
+                    if removed.to() == range.to() && range.to() != text.len_chars() {
+                        removed = Range::new(
+                            removed.from(),
+                            graphemes::prev_grapheme_boundary(text, range.to()),
+                        );
+                    }
+                    (removed.from(), removed.to())
+                } else {
+                    self.backspace_range(text, range)
+                }
+            });
+        if append_newline {
+            transaction = transaction.insert_at_eof(self.line_ending.as_str().into());
+        }
+        if forward {
+            self.selection = Selection::new(forward_ranges, self.selection.primary_index())
+                .ensure_invariants(text);
+        }
+        self.edit(transaction)
+    }
+
     fn indent_and_comment_for_newline(
         &self,
         current: usize,
@@ -666,11 +751,17 @@ impl Session {
             return action;
         }
         if self.mode == Mode::Insert {
-            if matches!(key, "Enter" | "Ctrl-j") {
-                action.changes = self.insert_newline();
-                return action;
-            }
-            return Action::default();
+            action.changes = match key {
+                "Enter" | "Ctrl-j" => self.insert_newline(),
+                "Backspace" | "Shift-Backspace" | "Ctrl-h" => {
+                    self.delete_in_insert(Direction::Backward, false)
+                }
+                "Delete" | "Ctrl-d" => self.delete_in_insert(Direction::Forward, false),
+                "Ctrl-w" | "Alt-Backspace" => self.delete_in_insert(Direction::Backward, true),
+                "Alt-d" | "Alt-Delete" => self.delete_in_insert(Direction::Forward, true),
+                _ => return Action::default(),
+            };
+            return action;
         }
         if let Some(prefix) = self.match_prefix.take() {
             self.match_command(prefix, key, &mut action);
