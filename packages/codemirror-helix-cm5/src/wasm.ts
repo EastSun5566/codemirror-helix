@@ -1,6 +1,11 @@
 import type CodeMirror from "codemirror";
 import type { HelixMode } from "codemirror-helix-core";
-import { createWasmEngine, type HelixRuntime } from "codemirror-helix-core/wasm";
+import {
+  createWasmEngine,
+  helixJumpLabelElement,
+  measureHelixWindow,
+  type HelixRuntime,
+} from "codemirror-helix-core/wasm";
 import { attachHelix, type HelixCm5Controller, type HelixCm5Options } from "./index.js";
 
 export { loadHelix } from "codemirror-helix-core/wasm";
@@ -35,7 +40,17 @@ export function helix(
             if (changes.length) {
               adapter.applyChanges(changes, wasmOrigin);
             }
-            adapter.setSelections(selections, primary);
+            const current = adapter.getSelections();
+            if (
+              primary !== adapter.getMainSelectionIndex() ||
+              selections.length !== current.length ||
+              selections.some(
+                ({ anchor, head }, i) =>
+                  anchor !== current[i].anchor || head !== current[i].head,
+              )
+            ) {
+              adapter.setSelections(selections, primary);
+            }
             setMode(mode);
           });
         },
@@ -46,6 +61,36 @@ export function helix(
           tabWidth: editor.getOption("tabSize") ?? 4,
           wrap: editor.getOption("lineWrapping") ?? false,
         }),
+        getWindow() {
+          const scroller = editor.getScrollerElement();
+          const rect = scroller.getBoundingClientRect();
+          const left = rect.left + editor.getGutterElement().offsetWidth + 0.5;
+          return measureHelixWindow(
+            {
+              top: Math.max(0, rect.top),
+              bottom: Math.min(
+                scroller.ownerDocument.documentElement.clientHeight,
+                rect.top + editor.getScrollInfo().clientHeight,
+              ),
+              textTop: editor.heightAtLine(editor.firstLine(), "window"),
+              textBottom: editor.heightAtLine(editor.lastLine() + 1, "window"),
+              lineHeight: editor.defaultTextHeight(),
+            },
+            (top) => editor.indexFromPos(editor.coordsChar({ left, top }, "window")),
+          );
+        },
+        showJumpLabels(labels) {
+          const doc = editor.getWrapperElement().ownerDocument;
+          const markers = editor.operation(() =>
+            labels.map(({ at, label }) =>
+              editor.setBookmark(editor.posFromIndex(at), {
+                widget: helixJumpLabelElement(doc, label),
+              }),
+            ),
+          );
+          return () =>
+            editor.operation(() => markers.forEach((marker) => marker.clear()));
+        },
       },
       { ...engineOptions, externalCommands: engineOptions.externalCommands ?? {} },
     );

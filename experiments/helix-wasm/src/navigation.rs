@@ -1,6 +1,101 @@
 use helix_core::{
-    Range, RopeSlice, Selection, line_ending::line_end_char_index, movement::Direction, search,
+    Range, RopeSlice, Selection,
+    chars::char_is_word,
+    graphemes,
+    line_ending::line_end_char_index,
+    movement::{self, Direction},
+    search,
 };
+use helix_stdx::rope::RopeSliceExt;
+
+pub(crate) const JUMP_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+
+// Adapted from helix-term's jump_to_word (MPL-2.0).
+pub(crate) fn jump_words(
+    text: RopeSlice,
+    primary: Range,
+    first: usize,
+    height: usize,
+) -> Vec<Range> {
+    let first_line = text.char_to_line(first);
+    let start = text.line_to_char(first_line);
+    let end = text.line_to_char(first_line.saturating_add(height).min(text.len_lines()));
+    let limit = JUMP_ALPHABET.len().pow(2);
+    let cursor = primary.cursor(text);
+    let mut forward = Range::point(cursor);
+    let mut backward = forward;
+    if text.get_char(cursor).is_some_and(|ch| !ch.is_whitespace()) {
+        let next = movement::move_next_word_end(text, forward, 1);
+        if next.anchor == cursor {
+            forward = next;
+        }
+        let prev = movement::move_prev_word_start(text, backward, 1);
+        if prev.anchor == graphemes::next_grapheme_boundary(text, cursor) {
+            backward = prev;
+        }
+    }
+
+    let mut words = Vec::new();
+    while words.len() < limit {
+        let previous_len = words.len();
+        while forward.head < end {
+            forward = movement::move_next_word_end(text, forward, 1);
+            if text
+                .slice(..forward.head)
+                .graphemes_rev()
+                .take(2)
+                .filter(|g| g.chars().all(char_is_word))
+                .count()
+                == 2
+            {
+                forward.anchor += text
+                    .chars_at(forward.anchor)
+                    .take_while(|&ch| !char_is_word(ch))
+                    .count();
+                words.push(forward);
+                break;
+            }
+        }
+        if words.len() == limit {
+            break;
+        }
+        while backward.head > start {
+            backward = movement::move_prev_word_start(text, backward, 1);
+            if text
+                .slice(backward.head..)
+                .graphemes()
+                .take(2)
+                .filter(|g| g.chars().all(char_is_word))
+                .count()
+                == 2
+            {
+                backward.anchor -= text
+                    .chars_at(backward.anchor)
+                    .reversed()
+                    .take_while(|&ch| !char_is_word(ch))
+                    .count();
+                words.push(backward);
+                break;
+            }
+        }
+        if words.len() == previous_len {
+            break;
+        }
+    }
+    words
+}
+
+// Adapted from helix-term's jump_to_label (MPL-2.0).
+pub(crate) fn jump_selection(target: Range, primary: Range, extend: bool) -> Selection {
+    let range = if !extend {
+        target.with_direction(Direction::Forward)
+    } else if target.anchor < target.head {
+        Range::new(target.anchor.min(primary.from()), target.head)
+    } else {
+        Range::new(target.anchor.max(primary.to()), target.head)
+    };
+    range.into()
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CharacterMotion {

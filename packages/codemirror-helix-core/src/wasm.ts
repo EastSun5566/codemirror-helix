@@ -83,6 +83,8 @@ export function loadHelix(options: LoadHelixOptions = {}): Promise<HelixRuntime>
 
 export interface WasmEditorAdapter extends HelixEditorAdapter {
   getViewport?(): { columns: number; tabWidth: number; wrap: boolean };
+  getWindow?(): { height: number; rows: number[] } | undefined;
+  showJumpLabels?(labels: readonly { at: number; label: string }[]): () => void;
   openCommandPanel?(): void;
   applyTransaction?(
     changes: readonly HelixChange[],
@@ -108,6 +110,7 @@ interface Selections {
 type HostEffect =
   | { type: "readClipboard"; token: number }
   | { type: "writeClipboard"; text: string }
+  | { type: "jumpLabels"; labels: { at: number; label: string }[] }
   | {
       type: "prompt";
       kind: "search" | "backward-search" | "selection-search" | "split-selection";
@@ -116,7 +119,7 @@ type HostEffect =
 interface Reply {
   mode: HelixMode;
   selection: Selections;
-  awaitingKey: boolean;
+  awaitingKey: "goto" | "jump" | "target" | null;
   action: {
     handled: boolean;
     changes: HelixChange[];
@@ -154,6 +157,47 @@ export function normalizeHelixKey(event: KeyboardEvent) {
   ].join("-");
 }
 
+/** @internal Measure the text rows of a vertically scrolled CodeMirror view. */
+export function measureHelixWindow(
+  bounds: {
+    top: number;
+    bottom: number;
+    textTop: number;
+    textBottom: number;
+    lineHeight: number;
+  },
+  positionAt: (y: number) => number | undefined,
+) {
+  const { top, bottom, textTop, textBottom, lineHeight } = bounds;
+  if (lineHeight <= 0 || bottom <= top) {
+    return;
+  }
+  const height = Math.max(1, Math.floor((bottom - top + 0.5) / lineHeight));
+  const rows: number[] = [];
+  for (let i = 0; i < height; i += 1) {
+    const y = Math.max(top, textTop) + i * lineHeight + 0.5;
+    if (y >= Math.min(bottom, textBottom)) {
+      break;
+    }
+    const position = positionAt(y);
+    if (position !== undefined && rows.at(-1) !== position) {
+      rows.push(position);
+    }
+  }
+  return { height, rows };
+}
+
+/** @internal Render a label without moving the text or changing its wrapping. */
+export function helixJumpLabelElement(doc: Document, label: string) {
+  const wrapper = doc.createElement("span");
+  wrapper.className = "cm-helix-jump-label";
+  wrapper.setAttribute("aria-hidden", "true");
+  const text = doc.createElement("span");
+  text.textContent = label;
+  wrapper.append(text);
+  return wrapper;
+}
+
 /** Connect an editor transaction adapter to a private Rust session. */
 export function createWasmEngine(
   runtime: HelixRuntime,
@@ -171,7 +215,8 @@ export function createWasmEngine(
   let destroyed = false;
   let suspended = false;
   let pendingClipboard = 0;
-  let awaitingKey = false;
+  let awaitingKey: Reply["awaitingKey"] = null;
+  let removeJumpLabels: (() => void) | undefined;
   let lastSelection: Selections;
   const getSelection = (): Selections => ({
     selections: adapter.getSelections(),
@@ -181,6 +226,7 @@ export function createWasmEngine(
   if (search && !recoverableRegisters["/"]) {
     recoverableRegisters["/"] = [search];
   }
+  const scrolloff = options.config?.["editor.scrolloff"];
   const open = (selection = getSelection(), registers = recoverableRegisters) =>
     send({
       op: "open",
@@ -192,6 +238,13 @@ export function createWasmEngine(
         defaultRegister: options.config?.["editor.default-yank-register"],
         lineComment: options.config?.["language.line-comment"],
         language: options.config?.["editor.language"],
+        scrolloff:
+          scrolloff !== undefined &&
+          Number.isSafeInteger(scrolloff) &&
+          scrolloff >= 0 &&
+          scrolloff <= 0xffff
+            ? scrolloff
+            : undefined,
       },
     }) as number;
   let id = open(
@@ -215,7 +268,17 @@ export function createWasmEngine(
   }
 
   function request(payload: object) {
-    return send!({ op: "session", id, request: payload }) as Reply;
+    const reply = send!({ op: "session", id, request: payload }) as Reply;
+    awaitingKey = reply.awaitingKey;
+    if (awaitingKey !== "jump") {
+      clearJumpLabels();
+    }
+    return reply;
+  }
+
+  function clearJumpLabels() {
+    removeJumpLabels?.();
+    removeJumpLabels = undefined;
   }
 
   function recover(error: unknown) {
@@ -223,7 +286,8 @@ export function createWasmEngine(
       const registers = state().registers;
       const previous = id;
       id = open(undefined, registers);
-      awaitingKey = false;
+      awaitingKey = null;
+      clearJumpLabels();
       send!({ op: "close", id: previous });
       lastSelection = getSelection();
       report(`Helix resynchronized with fresh undo history: ${String(error)}`);
@@ -238,7 +302,6 @@ export function createWasmEngine(
     const { action, selection } = reply;
     const modeChanged = mode !== reply.mode;
     mode = reply.mode;
-    awaitingKey = reply.awaitingKey;
     if (adapter.applyTransaction) {
       adapter.applyTransaction(
         action.changes,
@@ -273,6 +336,11 @@ export function createWasmEngine(
   }
 
   function handleEffect(effect: HostEffect) {
+    if (effect.type === "jumpLabels") {
+      clearJumpLabels();
+      removeJumpLabels = adapter.showJumpLabels?.(effect.labels);
+      return;
+    }
     if (effect.type === "prompt") {
       const labels = {
         search: "search:",
@@ -433,14 +501,16 @@ export function createWasmEngine(
         wrap: measured.wrap,
         wrapAtTextWidth: Boolean(cap && textWidth < measured.columns),
       };
-      const reply = request({ type: "key", key, viewport });
+      const window =
+        awaitingKey === "goto" && ["t", "c", "b", "w"].includes(key)
+          ? adapter.getWindow?.()
+          : undefined;
+      const reply = request({ type: "key", key, viewport, window });
       if (reply.action.handled) {
         if (key === "Escape") {
           pendingClipboard += 1;
         }
         apply(reply);
-      } else {
-        awaitingKey = reply.awaitingKey;
       }
       return reply.action.handled;
     } catch (error) {
@@ -510,6 +580,7 @@ export function createWasmEngine(
     destroy() {
       if (!destroyed) {
         destroyed = true;
+        clearJumpLabels();
         send({ op: "close", id });
       }
     },
@@ -519,7 +590,7 @@ export function createWasmEngine(
   apply({
     mode,
     selection: initial.selection,
-    awaitingKey: false,
+    awaitingKey: null,
     action: { handled: true, changes: [] },
   });
   adapter.setMode(mode);

@@ -21,15 +21,22 @@ async function start() {
   const cm5Host = document.querySelector<HTMLElement>("#cm5")!;
   const cm6Host = document.querySelector<HTMLElement>("#cm6")!;
   const cm5 = CodeMirror(cm5Host);
-  cm5.setSize(null, 110);
   let controller: ReturnType<typeof cm5Helix> | undefined;
   let cm6: EditorView | undefined;
 
-  function reset(text: string, cursor: number, wrapWidth?: number, language?: string) {
+  function reset(
+    text: string,
+    cursor: number,
+    wrapWidth?: number,
+    language?: string,
+    scrolloff?: number,
+  ) {
     controller?.destroy();
+    cm5.setSize(null, 110);
     cm5.setOption("lineWrapping", wrapWidth !== undefined);
     const config = {
       "editor.language": language,
+      "editor.scrolloff": scrolloff,
       ...(wrapWidth === undefined
         ? {}
         : {

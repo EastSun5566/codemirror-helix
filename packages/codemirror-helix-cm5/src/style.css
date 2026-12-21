@@ -5,6 +5,19 @@
   --helix-panel-accent: #9ece6a;
 }
 
+.cm-helix-jump-label {
+  position: relative;
+}
+
+.cm-helix-jump-label > span {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  color: #1f2430;
+  background: #9ece6a;
+  pointer-events: none;
+}
+
 .cm-helix-panel {
   align-items: center;
   background: var(--helix-panel-background);

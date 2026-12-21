@@ -12,7 +12,13 @@ declare global {
     helixWasmPoc: {
       cm5: CodeMirror.Editor;
       cm6: EditorView;
-      reset(text: string, cursor: number, wrapWidth?: number, language?: string): void;
+      reset(
+        text: string,
+        cursor: number,
+        wrapWidth?: number,
+        language?: string,
+        scrolloff?: number,
+      ): void;
       readRegister(name: "cm5" | "cm6", register: string): readonly string[] | undefined;
       getMode(name: "cm5" | "cm6"): string | undefined;
     };
@@ -28,6 +34,8 @@ interface Fixture {
   wrapWidth?: number;
   language?: "json" | "javascript" | "typescript" | "tsx";
   syntaxFragment?: string;
+  window?: { rows: number; scrolloff?: number; scrollAtCursorLine?: boolean };
+  jumpLabel?: string;
 }
 
 const words = "one two three\n";
@@ -36,6 +44,12 @@ const indented = "root\n  inside\nnext\n";
 const navigation = "alpha\n  beta 🙂 end\n\n  gamma\nomega\n";
 const wrapped = "one two three four five six seven eight nine ten\nsecond line\nlast\n";
 const separators = "a,b,c,,d\nnext, end\n";
+const viewportText = Array.from(
+  { length: 32 },
+  (_, i) => `line${i} alpha beta gamma\n`,
+).join("");
+const windowed = { rows: 8, scrolloff: 0 };
+const scrolled = { ...windowed, scrollAtCursorLine: true };
 const cases: Fixture[] = [
   { text: "move to     test\n", start: [1, 6], keys: "w" },
   { text: "move to     test\n", start: [1, 13], keys: "b" },
@@ -94,6 +108,74 @@ const cases: Fixture[] = [
   { text: "a\tb c\n", start: [1, 1], keys: ["f", "Tab"] },
   { text: "a\tb c\n", start: [1, 1], keys: ["f", " "] },
   { text: "one,two,three\n", start: [1, 1], keys: "f,d", yank: ["one,"] },
+  { text: viewportText, start: [1, 4], keys: "gt", window: { rows: 12 } },
+  { text: viewportText, start: [1, 4], keys: "gc", window: { rows: 12 } },
+  { text: viewportText, start: [1, 4], keys: "gb", window: { rows: 12 } },
+  { text: viewportText, start: [1, 4], keys: "2gt", window: windowed },
+  { text: viewportText, start: [1, 4], keys: "9gc", window: windowed },
+  { text: viewportText, start: [1, 4], keys: "3gb", window: windowed },
+  { text: viewportText, start: [1, 4], keys: "99gb", window: windowed },
+  { text: viewportText, start: [12, 4], keys: "vgb", window: scrolled },
+  { text: viewportText, start: [12, 4], keys: "gc", window: scrolled },
+  { text: "alpha\nbeta\n", start: [1, 4], keys: "gb", window: windowed },
+  {
+    text: "abcdefghijklmno pqrstuvwxyzabcd\nsecond\nthird\nfourth\n",
+    start: [1, 1],
+    keys: "2gt",
+    window: windowed,
+    wrapWidth: 20,
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: "gwaa",
+    window: windowed,
+    jumpLabel: "aa",
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: "gwab",
+    window: windowed,
+    jumpLabel: "ab",
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: "vgwaa",
+    window: windowed,
+    jumpLabel: "aa",
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: "vgwab",
+    window: windowed,
+    jumpLabel: "ab",
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: ["v", "g", "w", "a", "Escape"],
+    window: windowed,
+    jumpLabel: "aa",
+  },
+  {
+    text: "one two three four\n",
+    start: [1, 6],
+    keys: "gwaz",
+    window: windowed,
+    jumpLabel: "aa",
+  },
+  { text: "x + y\nz\n", start: [1, 1], keys: "gwj", window: windowed },
+  {
+    text: "a 🙂 café => 你好\ntwo words\n",
+    start: [1, 3],
+    keys: "gwaa",
+    window: windowed,
+    jumpLabel: "aa",
+  },
+  { text: viewportText, start: [12, 3], keys: "gwba", window: scrolled, jumpLabel: "ba" },
   { text: "🙂one\ntwo", start: [2, 1], keys: "wd" },
   { text: "hi 🙂test\nnext\n", start: [1, 4], keys: "w" },
   { text: "hi 🙂test\nnext\n", start: [1, 4], keys: "wd" },
@@ -533,9 +615,14 @@ function nativeResult(fixture: Fixture, executable?: string) {
         : `text-width = ${fixture.wrapWidth}\n[editor.soft-wrap]\nenable = true\nwrap-at-text-width = true\n`;
     writeFileSync(
       join(cwd, "hx.toml"),
-      "[editor]\ninsert-final-newline = false\nauto-format = false\n" + wrapping,
+      "[editor]\ninsert-final-newline = false\nauto-format = false\n" +
+        (fixture.window?.scrolloff === undefined
+          ? ""
+          : `scrolloff = ${fixture.window.scrolloff}\n`) +
+        wrapping,
     );
-    const keys = [...fixture.keys].map(
+    const prelude = fixture.window?.scrollAtCursorLine ? ["z", "t"] : [];
+    const keys = [...prelude, ...fixture.keys].map(
       (key) =>
         terminalKeys[key] ?? (key.startsWith("Alt-") ? "\x1b" + key.slice(4) : key),
     );
@@ -556,6 +643,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
           ...process.env,
           XDG_CONFIG_HOME: cwd,
           XDG_CACHE_HOME: cwd,
+          ...(fixture.window && { HELIX_PARITY_ROWS: String(fixture.window.rows + 2) }),
           ...(executable && { HELIX_PARITY_OUTPUT: output }),
         },
       },
@@ -593,6 +681,59 @@ async function press(key: string) {
   } else {
     await browser.keys(browserKeys[key] ?? key);
   }
+}
+
+async function focusInWindow(
+  name: "cm5" | "cm6",
+  windowConfig: Fixture["window"],
+  startLine: number,
+  wrapWidth?: number,
+) {
+  await browser.execute(
+    async (editor, windowConfig, startLine, wrapWidth) => {
+      const { cm5, cm6 } = window.helixWasmPoc;
+      if (!windowConfig) {
+        window.helixWasmPoc[editor].focus();
+        return;
+      }
+      const frame = () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const line = windowConfig.scrollAtCursorLine ? startLine : 1;
+      if (editor === "cm5") {
+        cm5.setSize(
+          wrapWidth ? Math.ceil(wrapWidth * cm5.defaultCharWidth() + 8) : null,
+          windowConfig.rows * cm5.defaultTextHeight(),
+        );
+        cm5.getWrapperElement().scrollIntoView({ block: "center" });
+        cm5.focus();
+        cm5.scrollTo(0, line === 1 ? 0 : cm5.heightAtLine(line - 1, "local"));
+      } else {
+        cm6.dom.scrollIntoView({ block: "center" });
+        await frame();
+        // The status panel is outside the text viewport being sized.
+        cm6.scrollDOM.style.flex = "none";
+        cm6.scrollDOM.style.height = `${windowConfig.rows * cm6.defaultLineHeight}px`;
+        cm6.scrollDOM.style.overflow = "auto";
+        if (wrapWidth) {
+          cm6.dom.style.width = `${Math.ceil(wrapWidth * cm6.defaultCharacterWidth + 8)}px`;
+        }
+        cm6.dom.scrollIntoView({ block: "center" });
+        cm6.focus();
+        await frame();
+        cm6.scrollDOM.scrollTop =
+          line === 1
+            ? 0
+            : cm6.lineBlockAt(cm6.state.doc.line(line).from).top +
+              cm6.documentPadding.top;
+      }
+      await frame();
+      await frame();
+    },
+    name,
+    windowConfig ?? null,
+    startLine,
+    wrapWidth ?? null,
+  );
 }
 
 describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
@@ -662,8 +803,14 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
   });
 
   for (const fixture of cases) {
-    const language = fixture.language?.toUpperCase() ?? "text";
-    it(`matches hx ${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(fixture.text)}`, async () => {
+    const language = fixture.window
+      ? "viewport"
+      : (fixture.language?.toUpperCase() ?? "text");
+    const source =
+      fixture.text.length > 100 && fixture.window
+        ? fixture.text.slice(0, 30) + "…"
+        : fixture.text;
+    it(`matches hx ${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(source)}`, async () => {
       const expected = nativeResult(fixture, probe);
       if (fixture.syntaxFragment !== undefined) {
         if ("selections" in expected) {
@@ -676,23 +823,34 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         }
       }
       await browser.execute(
-        (text, cursor, wrapWidth, language) =>
+        (text, cursor, wrapWidth, language, scrolloff) =>
           window.helixWasmPoc.reset(
             text,
             cursor,
             wrapWidth ?? undefined,
             language ?? undefined,
+            scrolloff ?? undefined,
           ),
         fixture.text,
         offset(fixture.text, fixture.start[0], fixture.start[1]),
         fixture.wrapWidth ?? null,
         fixture.language ?? null,
+        fixture.window?.scrolloff ?? null,
       );
 
       for (const editor of ["cm5", "cm6"] as const) {
-        await browser.execute((name) => window.helixWasmPoc[name].focus(), editor);
+        await focusInWindow(editor, fixture.window, fixture.start[0], fixture.wrapWidth);
         for (const key of fixture.keys) {
           await press(key);
+          if (fixture.jumpLabel && key === "w") {
+            const labels = await $$(`#${editor} .cm-helix-jump-label > span`).map(
+              (label) => label.getText(),
+            );
+            expect(labels).toContain(fixture.jumpLabel);
+          }
+        }
+        if (fixture.jumpLabel) {
+          await expect($(`#${editor} .cm-helix-jump-label`)).not.toExist();
         }
         const result = await browser.execute(
           (name, register) => {
@@ -735,7 +893,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         );
 
         if ("selections" in expected) {
-          expect(result).toEqual(expected);
+          expect({ [editor]: result }).toEqual({ [editor]: expected });
         } else {
           const { doc, selections, mainIndex, mode, register } = result;
           const { anchor, head } = selections[mainIndex];

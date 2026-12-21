@@ -17,7 +17,7 @@ use helix_stdx::rope::{self, RopeSliceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::navigation::CharacterMotion;
+use crate::navigation::{CharacterMotion, JUMP_ALPHABET, jump_selection, jump_words};
 
 type Registers = BTreeMap<String, Vec<String>>;
 
@@ -64,6 +64,7 @@ pub struct Init {
     default_register: Option<String>,
     line_comment: Option<String>,
     language: Option<String>,
+    scrolloff: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +87,7 @@ pub enum Request {
     Key {
         key: String,
         viewport: Option<Viewport>,
+        window: Option<Window>,
     },
     Prompt {
         phase: PromptPhase,
@@ -103,6 +105,13 @@ enum Effect {
     ReadClipboard { token: u32 },
     WriteClipboard { text: String },
     Prompt { kind: PromptKind },
+    JumpLabels { labels: Vec<JumpLabel> },
+}
+
+#[derive(Serialize)]
+struct JumpLabel {
+    at: usize,
+    label: String,
 }
 
 #[derive(Default, Serialize)]
@@ -144,6 +153,12 @@ pub struct Viewport {
     wrap_at_text_width: bool,
 }
 
+#[derive(Deserialize)]
+pub struct Window {
+    height: usize,
+    rows: Vec<usize>,
+}
+
 struct PendingPrompt {
     kind: PromptKind,
     selection: Selection,
@@ -159,6 +174,10 @@ enum PendingKey {
     Match(MatchPrefix),
     Goto,
     Find(CharacterMotion),
+    Jump {
+        words: Vec<Range>,
+        first: Option<usize>,
+    },
 }
 
 enum CursorMotion {
@@ -196,6 +215,7 @@ pub struct Session {
     indent_style: IndentStyle,
     tab_width: usize,
     line_ending: LineEnding,
+    scrolloff: usize,
     #[cfg(target_os = "wasi")]
     syntax: Option<crate::syntax::SyntaxSession>,
 }
@@ -240,6 +260,7 @@ impl Session {
             indent_style,
             tab_width,
             line_ending,
+            scrolloff: init.scrolloff.unwrap_or(5),
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -272,6 +293,7 @@ impl Session {
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
                 self.pending_paste = None;
+                self.cancel_jump();
                 self.selection = selection;
                 self.normalize();
                 Action::default()
@@ -292,6 +314,7 @@ impl Session {
                 }
                 let selection = decode_selection(&next, selection)?;
                 self.pending_paste = None;
+                self.cancel_jump();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
                         transaction
@@ -302,7 +325,11 @@ impl Session {
                 }
                 Action::default()
             }
-            Request::Key { key, viewport } => self.key(&key, viewport),
+            Request::Key {
+                key,
+                viewport,
+                window,
+            } => self.key(&key, viewport, window),
             Request::Prompt { phase, text } => self.prompt(phase, text),
             Request::Clipboard { token, text } => {
                 let pending = self
@@ -315,7 +342,12 @@ impl Session {
         Ok(json!({
             "mode": self.mode,
             "selection": self.encode_selection(),
-            "awaitingKey": self.pending_key.is_some(),
+            "awaitingKey": match self.pending_key {
+                Some(PendingKey::Goto) => Some("goto"),
+                Some(PendingKey::Jump { .. }) => Some("jump"),
+                Some(_) => Some("target"),
+                None => None,
+            },
             "action": action,
         }))
     }
@@ -756,7 +788,7 @@ impl Session {
         self.indent_style.as_str().repeat(levels)
     }
 
-    fn key(&mut self, key: &str, viewport: Option<Viewport>) -> Action {
+    fn key(&mut self, key: &str, viewport: Option<Viewport>, window: Option<Window>) -> Action {
         let key_value = unmodified_key(key);
         if matches!(
             key_value,
@@ -774,7 +806,7 @@ impl Session {
         if key == "Escape" {
             if matches!(
                 self.pending_key,
-                Some(PendingKey::Goto | PendingKey::Find(_))
+                Some(PendingKey::Goto | PendingKey::Find(_) | PendingKey::Jump { .. })
             ) {
                 self.pending_key = None;
                 self.count = None;
@@ -812,9 +844,14 @@ impl Session {
                 PendingKey::Match(prefix) => self.match_command(prefix, key, &mut action),
                 PendingKey::Goto => {
                     let count = self.count.take();
-                    self.goto_key(key, count, viewport);
+                    if let Some(window) = window.filter(|_| matches!(key, "t" | "c" | "b" | "w")) {
+                        self.goto_window(key, count.unwrap_or(1), window, &mut action);
+                    } else {
+                        self.goto_key(key, count, viewport);
+                    }
                 }
                 PendingKey::Find(motion) => self.finish_find(motion, key_value),
+                PendingKey::Jump { words, first } => self.jump_key(key, words, first),
             }
             self.normalize();
             return action;
@@ -1157,6 +1194,90 @@ impl Session {
                 });
             }
             _ => (),
+        }
+    }
+
+    fn cancel_jump(&mut self) {
+        if matches!(self.pending_key, Some(PendingKey::Jump { .. })) {
+            self.pending_key = None;
+        }
+    }
+
+    // Adapted from helix-term's goto_window (MPL-2.0). The host measures its
+    // visible rows, including wrapped rows and the current scroll position.
+    fn goto_window(&mut self, key: &str, count: usize, window: Window, action: &mut Action) {
+        let Some(last) = window.rows.len().checked_sub(1) else {
+            return;
+        };
+        let text = self.doc.slice(..);
+        if key == "w" {
+            let Ok(first) = char_offset(&self.doc, window.rows[0]) else {
+                return;
+            };
+            let words = jump_words(text, self.selection.primary(), first, window.height);
+            if words.is_empty() {
+                return;
+            }
+            let alphabet_len = JUMP_ALPHABET.len();
+            let labels = words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| {
+                    let at = self.doc.char_to_utf16_cu(word.from());
+                    let label = [
+                        JUMP_ALPHABET[i / alphabet_len],
+                        JUMP_ALPHABET[i % alphabet_len],
+                    ]
+                    .into_iter()
+                    .map(char::from)
+                    .collect();
+                    (at, JumpLabel { at, label })
+                })
+                .collect::<BTreeMap<_, _>>()
+                .into_values()
+                .collect();
+            self.pending_key = Some(PendingKey::Jump { words, first: None });
+            action.effect = Some(Effect::JumpLabels { labels });
+            return;
+        }
+        let margin = self.scrolloff.min(window.height.saturating_sub(1) / 2);
+        let inset = margin.saturating_add(count - 1);
+        let row = match key {
+            "t" => inset,
+            "b" => last.saturating_sub(inset),
+            _ => last / 2,
+        }
+        .max(margin)
+        .min(last.saturating_sub(margin));
+        if let Ok(pos) = char_offset(&self.doc, window.rows[row]) {
+            let extend = self.mode == Mode::Select;
+            self.selection = self
+                .selection
+                .clone()
+                .transform(|range| range.put_cursor(text, pos, extend));
+        }
+    }
+
+    fn jump_key(&mut self, key: &str, words: Vec<Range>, first: Option<usize>) {
+        let [ch] = key.as_bytes() else {
+            return;
+        };
+        let Some(index) = JUMP_ALPHABET.iter().position(|candidate| candidate == ch) else {
+            return;
+        };
+        if let Some(first) = first {
+            if let Some(&target) = words.get(first + index) {
+                self.selection =
+                    jump_selection(target, self.selection.primary(), self.mode == Mode::Select);
+            }
+        } else {
+            let first = index * JUMP_ALPHABET.len();
+            if first <= words.len() {
+                self.pending_key = Some(PendingKey::Jump {
+                    words,
+                    first: Some(first),
+                });
+            }
         }
     }
 

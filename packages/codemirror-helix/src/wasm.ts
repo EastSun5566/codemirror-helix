@@ -2,13 +2,23 @@ import { indentLess, indentMore, toggleComment } from "@codemirror/commands";
 import {
   Annotation,
   EditorSelection,
+  StateEffect,
+  StateField,
   Transaction,
   type Extension,
-  type StateEffect,
 } from "@codemirror/state";
-import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
 import {
   createWasmEngine,
+  helixJumpLabelElement,
+  measureHelixWindow,
   normalizeHelixKey,
   type HelixRuntime,
   type WasmHelixEngine,
@@ -53,6 +63,40 @@ export interface HelixCm6WasmOptions extends Options {
 }
 
 const wasmAction = Annotation.define<boolean>();
+const setJumpLabels = StateEffect.define<DecorationSet>();
+const jumpLabels = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(labels, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(setJumpLabels)) {
+        return effect.value;
+      }
+    }
+    return transaction.docChanged ? Decoration.none : labels;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+const jumpLabelTheme = EditorView.baseTheme({
+  ".cm-helix-jump-label": { position: "relative" },
+  ".cm-helix-jump-label > span": {
+    position: "absolute",
+    inset: "0 auto auto 0",
+    zIndex: "2",
+    color: "#1f2430",
+    background: "#9ece6a",
+    pointerEvents: "none",
+  },
+});
+
+class JumpLabel extends WidgetType {
+  constructor(readonly label: string) {
+    super();
+  }
+
+  toDOM(view: EditorView) {
+    return helixJumpLabelElement(view.contentDOM.ownerDocument, this.label);
+  }
+}
 const modeEffects = {
   normal: MODE_EFF.NORMAL,
   select: MODE_EFF.SELECT,
@@ -148,6 +192,50 @@ export function helix(options: HelixCm6WasmOptions): Extension {
                 tabWidth: view.state.tabSize,
                 wrap: view.lineWrapping,
               }),
+              getWindow() {
+                const scroller = view.scrollDOM;
+                const rect = scroller.getBoundingClientRect();
+                const x =
+                  Math.max(
+                    rect.left,
+                    view.contentDOM.getBoundingClientRect().left,
+                    scroller.querySelector(".cm-gutters")?.getBoundingClientRect()
+                      .right ?? 0,
+                  ) + 0.5;
+                return measureHelixWindow(
+                  {
+                    top: Math.max(0, rect.top),
+                    bottom: Math.min(
+                      scroller.ownerDocument.documentElement.clientHeight,
+                      rect.top + scroller.clientHeight * view.scaleY,
+                    ),
+                    textTop: view.documentTop,
+                    textBottom:
+                      view.documentTop +
+                      view.contentHeight -
+                      view.documentPadding.top -
+                      view.documentPadding.bottom,
+                    lineHeight: view.defaultLineHeight * view.scaleY,
+                  },
+                  (y) => view.posAtCoords({ x, y }) ?? undefined,
+                );
+              },
+              showJumpLabels: (labels) => {
+                const marks = Decoration.set(
+                  labels.map(({ at, label }) =>
+                    Decoration.widget({ widget: new JumpLabel(label), side: -1 }).range(
+                      at,
+                    ),
+                  ),
+                );
+                view.dispatch({ effects: setJumpLabels.of(marks) });
+                return () =>
+                  queueMicrotask(() => {
+                    if (!this.destroyed && view.state.field(jumpLabels) === marks) {
+                      view.dispatch({ effects: setJumpLabels.of(Decoration.none) });
+                    }
+                  });
+              },
               getSelections: () =>
                 view.state.selection.ranges.map(({ anchor, head }) => ({ anchor, head })),
               getMainSelectionIndex: () => view.state.selection.mainIndex,
@@ -286,5 +374,5 @@ export function helix(options: HelixCm6WasmOptions): Extension {
     },
   );
 
-  return [helixPresentation(options), plugin];
+  return [helixPresentation(options), jumpLabels, jumpLabelTheme, plugin];
 }

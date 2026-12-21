@@ -6,7 +6,7 @@ import { createWasmEngine, loadHelix } from "codemirror-helix-core/wasm";
 const asset = new URL(import.meta.resolve("codemirror-helix-core/helix.wasm"));
 const runtime = await loadHelix({ source: await readFile(asset) });
 
-function session(doc, clipboard = async () => "", options = {}) {
+function session(doc, clipboard = async () => "", options = {}, host = {}) {
   let selections = [{ anchor: 0, head: 0 }];
   let mainIndex = 0;
   let fullReads = 0;
@@ -34,6 +34,7 @@ function session(doc, clipboard = async () => "", options = {}) {
       readClipboard: clipboard,
       writeClipboard: async () => {},
       changeTheme: () => true,
+      ...host,
     },
     {
       ...options,
@@ -102,6 +103,50 @@ test("pending navigation accepts punctuation before host bindings and honors res
   engine.handleKey(":");
   assert.deepEqual(prompts, ["command", "command", "command"]);
   engine.destroy();
+});
+
+test("word jump labels belong to the session and are cleared by edits, reset, and destroy", () => {
+  const shows = [];
+  let clears = 0;
+  let measurements = 0;
+  const first = session(
+    "one two three\n",
+    undefined,
+    {},
+    {
+      getWindow() {
+        measurements += 1;
+        return { rows: [0, 14], height: 8 };
+      },
+      showJumpLabels(labels) {
+        shows.push(labels);
+        return () => {
+          clears += 1;
+        };
+      },
+    },
+  );
+  const second = session("one two three\n");
+  const jump = () => {
+    first.engine.handleKey("g");
+    first.engine.handleKey("w");
+  };
+  jump();
+  assert.equal(shows.length, 1);
+  assert.ok(shows[0].some(({ label }) => label === "aa"));
+  second.engine.handleKey("w");
+  assert.equal(clears, 0);
+  first.replace(0, 0, "x ");
+  assert.equal(clears, 1);
+  jump();
+  first.engine.resetMode();
+  assert.equal(clears, 2);
+  jump();
+  first.engine.destroy();
+  assert.equal(clears, 3);
+  assert.equal(measurements, 3);
+  assert.equal(first.fullReads, 1);
+  second.engine.destroy();
 });
 
 test("runtime isolation and direct editor edits use the same Rust history", () => {
