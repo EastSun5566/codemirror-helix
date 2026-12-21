@@ -72,12 +72,13 @@ function dispatch(
   mode: HelixMode,
   registers?: Readonly<Record<string, string[]>>,
 ) {
+  const currentMode = view.state.field(modeField).type;
   const selection = EditorSelection.create(
     ranges.map(({ anchor, head }) => EditorSelection.range(anchor, head)),
     primary,
   );
   const effects: StateEffect<unknown>[] = [];
-  if (view.state.field(modeField).type !== modeTypes[mode]) {
+  if (currentMode !== modeTypes[mode]) {
     effects.push(modeEffects[mode]);
   }
   if (registers) {
@@ -93,6 +94,25 @@ function dispatch(
     annotations: [wasmAction.of(true), Transaction.addToHistory.of(false)],
     scrollIntoView: true,
   });
+  if (
+    currentMode === ModeType.Insert &&
+    mode === "insert" &&
+    view.hasFocus &&
+    view.state.selection.main.empty &&
+    changes.some(({ insert }) => insert.includes("\n"))
+  ) {
+    // Firefox can reset the DOM caret when the transaction inserts a newline before it.
+    const caret = view.domAtPos(view.state.selection.main.head);
+    const root = view.root as typeof view.root & { getSelection?(): Selection | null };
+    const domSelection =
+      root.getSelection?.() ?? view.contentDOM.ownerDocument.getSelection();
+    if (
+      domSelection &&
+      (domSelection.focusNode !== caret.node || domSelection.focusOffset !== caret.offset)
+    ) {
+      domSelection.collapse(caret.node, caret.offset);
+    }
+  }
 }
 
 export function helix(options: HelixCm6WasmOptions): Extension {

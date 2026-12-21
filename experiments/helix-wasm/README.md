@@ -18,6 +18,7 @@ Try `2wd`, `wdp`, or `wdu` in either editor. The preview includes the motions,
 selection, edits, history, search and text objects covered by the parity suite.
 Try `2xJ` to join two lines or `o` to open an indented line below the selection.
 Use `I` to insert before the first non-whitespace character, or `A` at line end.
+In Insert mode, `Enter` follows Helix indentation and comment continuation.
 Syntax selection requires a Helix Tree-sitter grammar. The default build has no
 bundled grammar. Browser input, themes, UI and clipboard access use CodeMirror
 and browser APIs.

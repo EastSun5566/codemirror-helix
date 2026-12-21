@@ -158,6 +158,33 @@ const cases: Fixture[] = [
     start: [1, 2],
     keys: ["3", "A", "Z", "Escape", "u", "U"],
   },
+  { text: indented, start: [2, 7], keys: ["i", "Enter", "Z", "Escape"] },
+  { text: indented, start: [2, 4], keys: ["A", "Enter", "Z", "Escape"] },
+  { text: "foo   bar\n", start: [1, 7], keys: ["i", "Enter", "Escape"] },
+  { text: "  text\n", start: [1, 2], keys: ["i", "Enter", "Z", "Escape"] },
+  { text: "{}", start: [1, 2], keys: ["i", "Enter", "Z", "Escape"] },
+  { text: "head\n  ()\n", start: [2, 4], keys: ["i", "Enter", "Z", "Escape"] },
+  { text: "hello🙂world\n", start: [1, 7], keys: ["i", "Enter", "Z", "Escape"] },
+  { text: "alpha beta\n", start: [1, 4], keys: ["i", "Ctrl-j", "Z", "Escape"] },
+  { text: "alpha beta\n", start: [1, 4], keys: ["a", "Enter", "Z", "Escape"] },
+  {
+    text: "aa aa\n  aa\n",
+    start: [1, 1],
+    keys: ["%", "s", "a", "a", "Enter", "i", "Enter", "Z", "Escape"],
+  },
+  { text: indented, start: [2, 7], keys: ["i", "Enter", "Z", "Escape", "u", "U"] },
+  {
+    text: "root\n  // hello\nnext\n",
+    language: "javascript",
+    start: [2, 8],
+    keys: ["A", "Enter", "Z", "Escape"],
+  },
+  {
+    text: "  // hello\n",
+    language: "javascript",
+    start: [1, 6],
+    keys: ["A", "Enter", "Escape"],
+  },
   {
     text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nnext line\n",
     start: [1, 2],
@@ -172,6 +199,18 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   const middle = json.indexOf("20") + 1;
   const last = json.indexOf("30") + 1;
   cases.push(
+    {
+      text: "const value = {};\n",
+      language: "javascript",
+      start: [1, 16],
+      keys: ["i", "Enter", "Z", "Escape"],
+    },
+    {
+      text: "if (ready) {\n}\n",
+      language: "javascript",
+      start: [1, 4],
+      keys: ["A", "Enter", "Z", "Escape"],
+    },
     { text: "{\n\n}\n", language: "json", start: [2, 1], keys: ["A", "Z", "Escape"] },
     {
       text: "if (ready) {\n\n}\n",
@@ -386,6 +425,12 @@ const languageExtensions = {
   typescript: "ts",
   tsx: "tsx",
 };
+const terminalKeys: Readonly<Record<string, string | undefined>> = {
+  Escape: "\x1b",
+  Enter: "\r",
+  "Ctrl-c": "\x03",
+  "Ctrl-j": "\n",
+};
 
 function nativeResult(fixture: Fixture, executable?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "helix-wasm-parity-"));
@@ -401,15 +446,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
       "[editor]\ninsert-final-newline = false\nauto-format = false\n" + wrapping,
     );
     const keys = [...fixture.keys].map((key) =>
-      key === "Escape"
-        ? "\x1b"
-        : key === "Enter"
-          ? "\r"
-          : key.startsWith("Alt-")
-            ? "\x1b" + key.slice(4)
-            : key === "Ctrl-c"
-              ? "\x03"
-              : key,
+      key.startsWith("Alt-") ? "\x1b" + key.slice(4) : (terminalKeys[key] ?? key),
     );
     const output = join(cwd, "probe.json");
     execFileSync(

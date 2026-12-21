@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use helix_core::{
     LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
     Tendril, Transaction,
+    auto_pairs::DEFAULT_PAIRS,
     chars::char_is_whitespace,
     comment, graphemes,
     history::{History, State},
@@ -521,18 +522,8 @@ impl Session {
             } else {
                 line_end_char_index(&text, preceding_line)
             };
-            let token = self.line_comment.as_deref().filter(|token| {
-                !token.is_empty()
-                    && comment::get_comment_token(text, std::slice::from_ref(token), current_line)
-                        .is_some()
-            });
-            let line = text.line(current_line);
-            let mut prefix =
-                if let (Some(_), Some(indent_end)) = (token, line.first_non_whitespace_char()) {
-                    line.slice(..indent_end).to_string()
-                } else {
-                    self.indent_for_newline(current_line, preceding_line, insert_at)
-                };
+            let (mut prefix, token) =
+                self.indent_and_comment_for_newline(current_line, preceding_line, insert_at);
             if let Some(token) = token {
                 prefix.push_str(token);
                 prefix.push(' ');
@@ -557,6 +548,86 @@ impl Session {
         self.mode = Mode::Insert;
         self.appending = false;
         Ok(self.edit(transaction))
+    }
+
+    // Adapted from helix-term::commands::insert::insert_newline (MPL-2.0).
+    fn insert_newline(&mut self) -> Vec<Edit> {
+        let text = self.doc.slice(..);
+        let ending = self.line_ending.as_str();
+        let mut ranges = SmallVec::with_capacity(self.selection.len());
+        let mut offset = 0isize;
+        let mut previous_cursor = 0;
+        let transaction = Transaction::change_by_selection(&self.doc, &self.selection, |range| {
+            let cursor = range.cursor(text);
+            let line = text.char_to_line(cursor);
+            let start = text.line_to_char(line);
+            let mut insert = ending.to_owned();
+
+            let (from, to, closing_indent) =
+                if let Some(last) = text.slice(start..cursor).last_non_whitespace_char() {
+                    let from = (start + last + 1).clamp(previous_cursor, cursor);
+                    previous_cursor = cursor;
+                    let (indent, token) = self.indent_and_comment_for_newline(line, line, cursor);
+                    insert.push_str(&indent);
+                    let close = if let Some(token) = token {
+                        insert.push_str(token);
+                        insert.push(' ');
+                        None
+                    } else if text
+                        .get_char(cursor)
+                        .is_some_and(|next| DEFAULT_PAIRS.contains(&(text.char(cursor - 1), next)))
+                    {
+                        insert.push_str(self.indent_style.as_str());
+                        Some(indent)
+                    } else {
+                        None
+                    };
+                    (from, cursor, close)
+                } else {
+                    (start, start, None)
+                };
+
+            let removed = (to - from) as isize;
+            let cursor_offset = offset + insert.chars().count() as isize - removed;
+            let anchor_offset = if cursor > range.anchor {
+                offset
+            } else {
+                cursor_offset
+            };
+            ranges.push(Range::new(
+                (range.anchor as isize + anchor_offset) as usize,
+                (range.head as isize + cursor_offset) as usize,
+            ));
+
+            if let Some(indent) = closing_indent {
+                insert.push_str(ending);
+                insert.push_str(&indent);
+            }
+            offset += insert.chars().count() as isize - removed;
+            (from, to, Some(insert.into()))
+        })
+        .with_selection(Selection::new(ranges, self.selection.primary_index()));
+        self.edit(transaction)
+    }
+
+    fn indent_and_comment_for_newline(
+        &self,
+        current: usize,
+        preceding: usize,
+        insert_at: usize,
+    ) -> (String, Option<&str>) {
+        let text = self.doc.slice(..);
+        let token = self.line_comment.as_deref().filter(|token| {
+            !token.is_empty()
+                && comment::get_comment_token(text, std::slice::from_ref(token), current).is_some()
+        });
+        let line = text.line(current);
+        let indent = if let (Some(_), Some(end)) = (token, line.first_non_whitespace_char()) {
+            line.slice(..end).to_string()
+        } else {
+            self.indent_for_newline(current, preceding, insert_at)
+        };
+        (indent, token)
     }
 
     fn indent_for_newline(&self, current: usize, _preceding: usize, _insert_at: usize) -> String {
@@ -595,6 +666,10 @@ impl Session {
             return action;
         }
         if self.mode == Mode::Insert {
+            if matches!(key, "Enter" | "Ctrl-j") {
+                action.changes = self.insert_newline();
+                return action;
+            }
             return Action::default();
         }
         if let Some(prefix) = self.match_prefix.take() {
