@@ -83,6 +83,7 @@ export function loadHelix(options: LoadHelixOptions = {}): Promise<HelixRuntime>
 
 export interface WasmEditorAdapter extends HelixEditorAdapter {
   getViewport?(): { columns: number; tabWidth: number; wrap: boolean };
+  openCommandPanel?(): void;
   applyTransaction?(
     changes: readonly HelixChange[],
     selections: readonly HelixSelection[],
@@ -115,6 +116,7 @@ type HostEffect =
 interface Reply {
   mode: HelixMode;
   selection: Selections;
+  awaitingKey: boolean;
   action: {
     handled: boolean;
     changes: HelixChange[];
@@ -169,6 +171,7 @@ export function createWasmEngine(
   let destroyed = false;
   let suspended = false;
   let pendingClipboard = 0;
+  let awaitingKey = false;
   let lastSelection: Selections;
   const getSelection = (): Selections => ({
     selections: adapter.getSelections(),
@@ -220,6 +223,7 @@ export function createWasmEngine(
       const registers = state().registers;
       const previous = id;
       id = open(undefined, registers);
+      awaitingKey = false;
       send!({ op: "close", id: previous });
       lastSelection = getSelection();
       report(`Helix resynchronized with fresh undo history: ${String(error)}`);
@@ -234,6 +238,7 @@ export function createWasmEngine(
     const { action, selection } = reply;
     const modeChanged = mode !== reply.mode;
     mode = reply.mode;
+    awaitingKey = reply.awaitingKey;
     if (adapter.applyTransaction) {
       adapter.applyTransaction(
         action.changes,
@@ -368,13 +373,15 @@ export function createWasmEngine(
     }
     try {
       syncSelection();
-      const command = options.commands?.find(
-        (command) =>
-          (!command.modes || command.modes.includes(mode)) &&
-          (typeof command.keys === "string"
-            ? command.keys === key
-            : command.keys.includes(key)),
-      );
+      const command =
+        !awaitingKey &&
+        options.commands?.find(
+          (command) =>
+            (!command.modes || command.modes.includes(mode)) &&
+            (typeof command.keys === "string"
+              ? command.keys === key
+              : command.keys.includes(key)),
+        );
       if (
         command &&
         command.run({
@@ -387,26 +394,27 @@ export function createWasmEngine(
       ) {
         return true;
       }
-      if (
-        key === ":" &&
-        mode !== "insert" &&
-        options.onPrompt &&
-        options.externalCommands
-      ) {
-        const prompt: HelixPromptRequest = {
-          kind: "command",
-          label: ":",
-          initialValue: "",
-          onInput() {},
-          onCancel() {},
-          onSubmit(command) {
-            if (!engine.runCommand(command)) {
-              report("Unknown command");
-            }
-          },
-        };
-        options.onPrompt(prompt);
-        return true;
+      if (!awaitingKey && key === ":" && mode !== "insert") {
+        if (adapter.openCommandPanel) {
+          adapter.openCommandPanel();
+          return true;
+        }
+        if (options.onPrompt && options.externalCommands) {
+          const prompt: HelixPromptRequest = {
+            kind: "command",
+            label: ":",
+            initialValue: "",
+            onInput() {},
+            onCancel() {},
+            onSubmit(command) {
+              if (!engine.runCommand(command)) {
+                report("Unknown command");
+              }
+            },
+          };
+          options.onPrompt(prompt);
+          return true;
+        }
       }
       const measured = ["j", "k", "ArrowUp", "ArrowDown"].includes(key)
         ? adapter.getViewport?.()
@@ -431,6 +439,8 @@ export function createWasmEngine(
           pendingClipboard += 1;
         }
         apply(reply);
+      } else {
+        awaitingKey = reply.awaitingKey;
       }
       return reply.action.handled;
     } catch (error) {
@@ -439,16 +449,31 @@ export function createWasmEngine(
     }
   }
 
+  function resetMode() {
+    if (destroyed || suspended) {
+      return;
+    }
+    try {
+      syncSelection();
+      pendingClipboard += 1;
+      apply(request({ type: "reset" }));
+    } catch (error) {
+      recover(error);
+    }
+  }
+
   const engine: WasmHelixEngine = {
     getMode: () => mode,
     setMode(next) {
       if (next !== mode) {
-        handleKey(next === "normal" ? "Escape" : next === "select" ? "v" : "i");
+        if (next === "normal") {
+          resetMode();
+        } else {
+          handleKey(next === "select" ? "v" : "i");
+        }
       }
     },
-    resetMode: () => {
-      handleKey("Escape");
-    },
+    resetMode,
     handleKey,
     syncChanges,
     syncSelection,
@@ -491,7 +516,12 @@ export function createWasmEngine(
   };
   const initial = state();
   lastSelection = getSelection();
-  apply({ mode, selection: initial.selection, action: { handled: true, changes: [] } });
+  apply({
+    mode,
+    selection: initial.selection,
+    awaitingKey: false,
+    action: { handled: true, changes: [] },
+  });
   adapter.setMode(mode);
   recoverableRegisters = initial.registers;
   if (theme) {

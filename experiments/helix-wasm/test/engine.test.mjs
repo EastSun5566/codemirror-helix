@@ -6,7 +6,7 @@ import { createWasmEngine, loadHelix } from "codemirror-helix-core/wasm";
 const asset = new URL(import.meta.resolve("codemirror-helix-core/helix.wasm"));
 const runtime = await loadHelix({ source: await readFile(asset) });
 
-function session(doc, clipboard = async () => "") {
+function session(doc, clipboard = async () => "", options = {}) {
   let selections = [{ anchor: 0, head: 0 }];
   let mainIndex = 0;
   let fullReads = 0;
@@ -36,6 +36,7 @@ function session(doc, clipboard = async () => "") {
       changeTheme: () => true,
     },
     {
+      ...options,
       onStatus(event) {
         if (event.type === "error") {
           errors.push(event.message);
@@ -60,6 +61,48 @@ function session(doc, clipboard = async () => "") {
     },
   };
 }
+
+test("pending navigation accepts punctuation before host bindings and honors resetMode", () => {
+  const prompts = [];
+  let custom = 0;
+  const app = session("a:b🙂c\n", undefined, {
+    onPrompt: (request) => prompts.push(request.kind),
+    externalCommands: {},
+    commands: [
+      {
+        keys: "🙂",
+        run: () => {
+          custom += 1;
+        },
+      },
+    ],
+  });
+  const { engine } = app;
+  engine.handleKey(":");
+  for (const key of ["f", ":", "f", "🙂"]) {
+    assert.equal(engine.handleKey(key), true);
+  }
+  assert.deepEqual(prompts, ["command"]);
+  assert.equal(custom, 0);
+  assert.deepEqual(engine.snapshot().selections, [{ anchor: 1, head: 5 }]);
+  engine.handleKey("🙂");
+  assert.equal(custom, 1);
+
+  engine.handleKey("v");
+  engine.handleKey("f");
+  engine.handleKey("Escape");
+  assert.equal(engine.getMode(), "select");
+  engine.handleKey("g");
+  engine.resetMode();
+  assert.equal(engine.getMode(), "normal");
+  engine.handleKey(":");
+  assert.deepEqual(prompts, ["command", "command"]);
+  engine.handleKey("m");
+  assert.equal(engine.handleKey("z"), false);
+  engine.handleKey(":");
+  assert.deepEqual(prompts, ["command", "command", "command"]);
+  engine.destroy();
+});
 
 test("runtime isolation and direct editor edits use the same Rust history", () => {
   const left = session("one two\n");

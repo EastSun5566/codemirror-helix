@@ -17,6 +17,8 @@ use helix_stdx::rope::{self, RopeSliceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::navigation::CharacterMotion;
+
 type Registers = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -153,6 +155,18 @@ enum MatchPrefix {
     Object(TextObject, usize),
 }
 
+enum PendingKey {
+    Match(MatchPrefix),
+    Goto,
+    Find(CharacterMotion),
+}
+
+enum CursorMotion {
+    Horizontal,
+    VisualLine,
+    LogicalLine,
+}
+
 struct PendingPaste {
     token: u32,
     after: bool,
@@ -175,7 +189,8 @@ pub struct Session {
     next_paste: u32,
     pending_paste: Option<PendingPaste>,
     pending_prompt: Option<PendingPrompt>,
-    match_prefix: Option<MatchPrefix>,
+    pending_key: Option<PendingKey>,
+    last_find: Option<(CharacterMotion, char)>,
     last_search_register: String,
     line_comment: Option<String>,
     indent_style: IndentStyle,
@@ -213,7 +228,8 @@ impl Session {
             next_paste: 0,
             pending_paste: None,
             pending_prompt: None,
-            match_prefix: None,
+            pending_key: None,
+            last_find: None,
             last_search_register: "/".into(),
             line_comment: init
                 .line_comment
@@ -246,7 +262,7 @@ impl Session {
                 self.count = None;
                 self.register = None;
                 self.awaiting_register = false;
-                self.match_prefix = None;
+                self.pending_key = None;
                 self.pending_prompt = None;
                 Action {
                     changes: self.normal_mode(),
@@ -296,7 +312,12 @@ impl Session {
                 self.paste(&[text], pending.after, pending.count, pending.mode)
             }
         };
-        Ok(json!({"mode": self.mode, "selection": self.encode_selection(), "action": action}))
+        Ok(json!({
+            "mode": self.mode,
+            "selection": self.encode_selection(),
+            "awaitingKey": self.pending_key.is_some(),
+            "action": action,
+        }))
     }
 
     fn encode_selection(&self) -> Selections {
@@ -387,7 +408,9 @@ impl Session {
         self.appending = false;
         self.mode = Mode::Normal;
         self.normalize();
-        if let Some((start, transaction)) = self.pending_history.take() {
+        if let Some((start, transaction)) = self.pending_history.take()
+            && !transaction.changes().is_empty()
+        {
             self.history
                 .commit_revision(&transaction.with_selection(self.selection.clone()), &start);
         }
@@ -734,6 +757,13 @@ impl Session {
     }
 
     fn key(&mut self, key: &str, viewport: Option<Viewport>) -> Action {
+        let key_value = unmodified_key(key);
+        if matches!(
+            key_value,
+            "Shift" | "Control" | "Alt" | "Meta" | "AltGraph" | "Dead" | "Process"
+        ) {
+            return Action::default();
+        }
         if self.mode != Mode::Insert || key == "Escape" {
             self.pending_paste = None;
         }
@@ -742,11 +772,19 @@ impl Session {
             ..Action::default()
         };
         if key == "Escape" {
+            if matches!(
+                self.pending_key,
+                Some(PendingKey::Goto | PendingKey::Find(_))
+            ) {
+                self.pending_key = None;
+                self.count = None;
+                return action;
+            }
             action.changes = self.normal_mode();
             self.count = None;
             self.awaiting_register = false;
             self.register = None;
-            self.match_prefix = None;
+            self.pending_key = None;
             self.pending_prompt = None;
             return action;
         }
@@ -763,8 +801,22 @@ impl Session {
             };
             return action;
         }
-        if let Some(prefix) = self.match_prefix.take() {
-            self.match_command(prefix, key, &mut action);
+        if !self.awaiting_register
+            && matches!(self.pending_key, None | Some(PendingKey::Goto))
+            && self.read_count(key)
+        {
+            return action;
+        }
+        if let Some(pending) = self.pending_key.take() {
+            match pending {
+                PendingKey::Match(prefix) => self.match_command(prefix, key, &mut action),
+                PendingKey::Goto => {
+                    let count = self.count.take();
+                    self.goto_key(key, count, viewport);
+                }
+                PendingKey::Find(motion) => self.finish_find(motion, key_value),
+            }
+            self.normalize();
             return action;
         }
         if self.awaiting_register {
@@ -778,22 +830,8 @@ impl Session {
             self.awaiting_register = true;
             return action;
         }
-        if let Some(digit) = key
-            .as_bytes()
-            .first()
-            .filter(|byte| key.len() == 1 && byte.is_ascii_digit())
-        {
-            if self.count.is_some() || *digit != b'0' {
-                let count = self
-                    .count
-                    .unwrap_or_default()
-                    .saturating_mul(10)
-                    .saturating_add(usize::from(digit - b'0'));
-                self.count = Some(count);
-                return action;
-            }
-        }
-        let count = self.count.take().unwrap_or(1);
+        let count_prefix = self.count.take();
+        let count = count_prefix.unwrap_or(1);
         let explicit_register = self.register.take();
         let register = explicit_register
             .clone()
@@ -817,43 +855,46 @@ impl Session {
         }
         match key {
             "h" | "l" | "j" | "k" | "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
-                let movement = if self.mode == Mode::Select {
-                    Movement::Extend
-                } else {
-                    Movement::Move
-                };
                 let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
                     Direction::Forward
                 } else {
                     Direction::Backward
                 };
                 let motion = if matches!(key, "j" | "k" | "ArrowDown" | "ArrowUp") {
-                    movement::move_vertically_visual
+                    CursorMotion::VisualLine
                 } else {
-                    movement::move_horizontally
+                    CursorMotion::Horizontal
                 };
-                let mut format = helix_core::doc_formatter::TextFormat::default();
-                if let Some(viewport) = viewport {
-                    let columns = viewport.columns.max(4);
-                    format.soft_wrap = viewport.wrap && columns > 10;
-                    format.viewport_width = columns;
-                    format.tab_width = viewport.tab_width.max(1);
-                    format.max_wrap = 20.min(columns / 4);
-                    format.max_indent_retain = 40.min(columns * 2 / 5);
-                    format.wrap_indicator = "↪ ".into();
-                    format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
+                self.move_cursor(motion, direction, count, viewport);
+            }
+            "g" => {
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::Goto);
+            }
+            "G" => {
+                if let Some(line) = count_prefix {
+                    self.goto_line(line - 1, false);
                 }
-                self.selection = self.selection.clone().transform(|r| {
-                    motion(
-                        self.doc.slice(..),
-                        r,
-                        direction,
-                        count,
-                        movement,
-                        &format,
-                        &mut Default::default(),
-                    )
-                });
+            }
+            "Home" => self.goto_key("h", None, viewport),
+            "End" => self.goto_key("l", None, viewport),
+            "f" | "t" | "F" | "T" => {
+                self.pending_key = Some(PendingKey::Find(CharacterMotion::new(
+                    key,
+                    self.mode == Mode::Select,
+                    count,
+                )));
+            }
+            "Alt-." => {
+                if let Some((motion, ch)) = self.last_find {
+                    for _ in 0..count {
+                        let next = motion.search_char(self.doc.slice(..), &self.selection, ch);
+                        if self.selection == next {
+                            break;
+                        }
+                        self.selection = next;
+                    }
+                }
             }
             "%" => self.selection = Selection::single(0, self.doc.len_chars()),
             "x" | "X" | "Alt-x" => self.select_lines(key, count),
@@ -882,7 +923,7 @@ impl Session {
                 Ok(changes) => action.changes = changes,
                 Err(message) => action.message = Some(message),
             },
-            "m" => self.match_prefix = Some(MatchPrefix::Start(count)),
+            "m" => self.pending_key = Some(PendingKey::Match(MatchPrefix::Start(count))),
             "Ctrl-c" => {
                 let edit = helix_core::comment::toggle_line_comments(
                     &self.doc,
@@ -1006,6 +1047,150 @@ impl Session {
         }
         self.normalize();
         action
+    }
+
+    fn read_count(&mut self, key: &str) -> bool {
+        let [digit @ b'0'..=b'9'] = key.as_bytes() else {
+            return false;
+        };
+        if *digit == b'0' && self.count.is_none() {
+            return false;
+        }
+        let count = self
+            .count
+            .unwrap_or_default()
+            .saturating_mul(10)
+            .saturating_add(usize::from(digit - b'0'));
+        self.count = Some(count);
+        true
+    }
+
+    fn move_cursor(
+        &mut self,
+        motion: CursorMotion,
+        direction: Direction,
+        count: usize,
+        viewport: Option<Viewport>,
+    ) {
+        let behavior = if self.mode == Mode::Select {
+            Movement::Extend
+        } else {
+            Movement::Move
+        };
+        let motion = match motion {
+            CursorMotion::Horizontal => movement::move_horizontally,
+            CursorMotion::VisualLine => movement::move_vertically_visual,
+            CursorMotion::LogicalLine => movement::move_vertically,
+        };
+        let mut format = helix_core::doc_formatter::TextFormat::default();
+        if let Some(viewport) = viewport {
+            let columns = viewport.columns.max(4);
+            format.soft_wrap = viewport.wrap && columns > 10;
+            format.viewport_width = columns;
+            format.tab_width = viewport.tab_width.max(1);
+            format.max_wrap = 20.min(columns / 4);
+            format.max_indent_retain = 40.min(columns * 2 / 5);
+            format.wrap_indicator = "↪ ".into();
+            format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
+        }
+        self.selection = self.selection.clone().transform(|range| {
+            motion(
+                self.doc.slice(..),
+                range,
+                direction,
+                count,
+                behavior,
+                &format,
+                &mut Default::default(),
+            )
+        });
+    }
+
+    // Adapted from helix-term's goto commands (MPL-2.0).
+    fn goto_key(&mut self, key: &str, count: Option<usize>, viewport: Option<Viewport>) {
+        let extend = self.mode == Mode::Select;
+        let count = count.unwrap_or(1);
+        match key {
+            "g" => self.goto_line(count - 1, extend),
+            "e" => self.goto_line(usize::MAX, extend),
+            "." => {
+                if let Some(pos) = self.history.last_edit_pos() {
+                    let text = self.doc.slice(..);
+                    self.selection = self
+                        .selection
+                        .clone()
+                        .transform(|range| range.put_cursor(text, pos, extend));
+                }
+            }
+            "j" | "k" => self.move_cursor(
+                CursorMotion::LogicalLine,
+                if key == "j" {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                },
+                count,
+                viewport,
+            ),
+            "h" | "l" | "s" | "|" => {
+                let text = self.doc.slice(..);
+                self.selection = self.selection.clone().transform(|range| {
+                    let line = range.cursor_line(text);
+                    let start = text.line_to_char(line);
+                    let pos = match key {
+                        "h" => start,
+                        "l" => graphemes::prev_grapheme_boundary(
+                            text,
+                            line_end_char_index(&text, line),
+                        )
+                        .max(start),
+                        "s" => {
+                            let Some(indent) = text.line(line).first_non_whitespace_char() else {
+                                return range;
+                            };
+                            start + indent
+                        }
+                        _ => graphemes::nth_next_grapheme_boundary(text, start, count - 1)
+                            .min(line_end_char_index(&text, line)),
+                    };
+                    range.put_cursor(text, pos, extend)
+                });
+            }
+            _ => (),
+        }
+    }
+
+    fn goto_line(&mut self, line: usize, extend: bool) {
+        let text = self.doc.slice(..);
+        let mut last = text.len_lines() - 1;
+        if text.line(last).len_chars() == 0 {
+            last = last.saturating_sub(1);
+        }
+        let pos = text.line_to_char(line.min(last));
+        self.selection = self
+            .selection
+            .clone()
+            .transform(|range| range.put_cursor(text, pos, extend));
+    }
+
+    fn finish_find(&mut self, motion: CharacterMotion, key: &str) {
+        let text = self.doc.slice(..);
+        let ch = match key {
+            "Enter" => {
+                self.selection = motion.search_line_ending(text, &self.selection);
+                return;
+            }
+            "Tab" => Some('\t'),
+            "Space" => Some(' '),
+            _ => {
+                let mut chars = key.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            }
+        };
+        if let Some(ch) = ch {
+            self.selection = motion.search_char(text, &self.selection, ch);
+            self.last_find = Some((motion, ch));
+        }
     }
 
     // Adapted from helix-term::commands::{indent, unindent} (MPL-2.0).
@@ -1167,8 +1352,18 @@ impl Session {
         let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
         match prefix {
             MatchPrefix::Start(count) => match key {
-                "i" => self.match_prefix = Some(MatchPrefix::Object(TextObject::Inside, count)),
-                "a" => self.match_prefix = Some(MatchPrefix::Object(TextObject::Around, count)),
+                "i" => {
+                    self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
+                        TextObject::Inside,
+                        count,
+                    )))
+                }
+                "a" => {
+                    self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
+                        TextObject::Around,
+                        count,
+                    )))
+                }
                 "m" => {
                     let extend = self.mode == Mode::Select;
                     self.selection = self.selection.clone().transform(|range| {
@@ -1485,6 +1680,13 @@ fn repeat_text(text: &str, count: usize) -> Option<String> {
         repeated.push_str(text);
     }
     Some(repeated)
+}
+
+fn unmodified_key(mut key: &str) -> &str {
+    for modifier in ["Ctrl-", "Alt-", "Meta-", "Shift-"] {
+        key = key.strip_prefix(modifier).unwrap_or(key);
+    }
+    key
 }
 
 fn search_regex(query: &str) -> Option<rope::Regex> {

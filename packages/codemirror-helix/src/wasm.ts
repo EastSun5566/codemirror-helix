@@ -160,6 +160,7 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               redo: () => this.engine?.handleKey("U") ?? false,
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
+              openCommandPanel: () => openHelixCommandPanel(view),
               indent: (direction) =>
                 (direction === "more" ? indentMore : indentLess)(view),
               toggleComment: () => toggleComment(view),
@@ -268,10 +269,6 @@ export function helix(options: HelixCm6WasmOptions): Extension {
             return false;
           }
           const key = normalizeHelixKey(event);
-          if (key === ":" && engine.getMode() !== "insert") {
-            openHelixCommandPanel(view);
-            return true;
-          }
           return (
             engine.handleKey(key) ||
             (engine.getMode() !== "insert" &&
