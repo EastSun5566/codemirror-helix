@@ -174,6 +174,7 @@ enum PendingKey {
     Match(MatchPrefix),
     Goto,
     Find(CharacterMotion),
+    Replace,
     Jump {
         words: Vec<Range>,
         first: Option<usize>,
@@ -186,11 +187,15 @@ enum CursorMotion {
     LogicalLine,
 }
 
-struct PendingPaste {
+enum ClipboardEdit {
+    Paste { after: bool, mode: Mode },
+    Replace,
+}
+
+struct PendingClipboard {
     token: u32,
-    after: bool,
     count: usize,
-    mode: Mode,
+    edit: ClipboardEdit,
 }
 
 pub struct Session {
@@ -205,8 +210,8 @@ pub struct Session {
     history: History,
     pending_history: Option<(State, Transaction)>,
     appending: bool,
-    next_paste: u32,
-    pending_paste: Option<PendingPaste>,
+    next_clipboard: u32,
+    pending_clipboard: Option<PendingClipboard>,
     pending_prompt: Option<PendingPrompt>,
     pending_key: Option<PendingKey>,
     last_find: Option<(CharacterMotion, char)>,
@@ -245,8 +250,8 @@ impl Session {
             history: History::default(),
             pending_history: None,
             appending: false,
-            next_paste: 0,
-            pending_paste: None,
+            next_clipboard: 0,
+            pending_clipboard: None,
             pending_prompt: None,
             pending_key: None,
             last_find: None,
@@ -279,7 +284,7 @@ impl Session {
                 Action::default()
             }
             Request::Reset => {
-                self.pending_paste = None;
+                self.pending_clipboard = None;
                 self.count = None;
                 self.register = None;
                 self.awaiting_register = false;
@@ -292,7 +297,7 @@ impl Session {
             }
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
-                self.pending_paste = None;
+                self.pending_clipboard = None;
                 self.cancel_jump();
                 self.selection = selection;
                 self.normalize();
@@ -313,7 +318,7 @@ impl Session {
                     });
                 }
                 let selection = decode_selection(&next, selection)?;
-                self.pending_paste = None;
+                self.pending_clipboard = None;
                 self.cancel_jump();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
@@ -333,10 +338,15 @@ impl Session {
             Request::Prompt { phase, text } => self.prompt(phase, text),
             Request::Clipboard { token, text } => {
                 let pending = self
-                    .pending_paste
-                    .take_if(|paste| paste.token == token)
-                    .ok_or("Clipboard paste discarded because the editor changed")?;
-                self.paste(&[text], pending.after, pending.count, pending.mode)
+                    .pending_clipboard
+                    .take_if(|pending| pending.token == token)
+                    .ok_or("Clipboard edit discarded because the editor changed")?;
+                match pending.edit {
+                    ClipboardEdit::Paste { after, mode } => {
+                        self.paste(&[text], after, pending.count, mode)
+                    }
+                    ClipboardEdit::Replace => self.replace_from_register(&[text], pending.count),
+                }
             }
         };
         Ok(json!({
@@ -797,7 +807,7 @@ impl Session {
             return Action::default();
         }
         if self.mode != Mode::Insert || key == "Escape" {
-            self.pending_paste = None;
+            self.pending_clipboard = None;
         }
         let mut action = Action {
             handled: true,
@@ -806,7 +816,12 @@ impl Session {
         if key == "Escape" {
             if matches!(
                 self.pending_key,
-                Some(PendingKey::Goto | PendingKey::Find(_) | PendingKey::Jump { .. })
+                Some(
+                    PendingKey::Goto
+                        | PendingKey::Find(_)
+                        | PendingKey::Replace
+                        | PendingKey::Jump { .. }
+                )
             ) {
                 self.pending_key = None;
                 self.count = None;
@@ -851,6 +866,7 @@ impl Session {
                     }
                 }
                 PendingKey::Find(motion) => self.finish_find(motion, key_value),
+                PendingKey::Replace => action.changes = self.replace_character(key_value),
                 PendingKey::Jump { words, first } => self.jump_key(key, words, first),
             }
             self.normalize();
@@ -883,10 +899,15 @@ impl Session {
             _ => None,
         };
         if let Some(motion) = motion {
-            self.selection = self
-                .selection
-                .clone()
-                .transform(|r| motion(self.doc.slice(..), r, count));
+            let text = self.doc.slice(..);
+            self.selection = self.selection.clone().transform(|range| {
+                let word = motion(text, range, count);
+                if self.mode == Mode::Select {
+                    range.put_cursor(text, word.cursor(text), true)
+                } else {
+                    word
+                }
+            });
             self.normalize();
             return action;
         }
@@ -955,6 +976,16 @@ impl Session {
                 }
             }
             "i" | "a" => action.changes = self.insert(key == "a"),
+            "r" => self.pending_key = Some(PendingKey::Replace),
+            "R" => {
+                self.normal_mode();
+                if matches!(register.as_str(), "+" | "*") {
+                    action.effect = Some(self.read_clipboard(ClipboardEdit::Replace, count));
+                } else if let Some(values) = self.registers.get(&register).cloned() {
+                    return self.replace_from_register(&values, count);
+                }
+            }
+            "~" | "`" | "Alt-`" => action.changes = self.change_case(key),
             "I" | "A" => action.changes = self.insert_at_line_boundary(key == "A"),
             "o" | "O" => match self.open_line(key == "O", count) {
                 Ok(changes) => action.changes = changes,
@@ -1039,16 +1070,9 @@ impl Session {
                 let after = key == "p";
                 let mode = self.mode;
                 self.normal_mode();
-                if register == "+" || register == "*" {
-                    self.next_paste = self.next_paste.wrapping_add(1);
-                    let token = self.next_paste;
-                    self.pending_paste = Some(PendingPaste {
-                        token,
-                        after,
-                        count,
-                        mode,
-                    });
-                    action.effect = Some(Effect::ReadClipboard { token });
+                if matches!(register.as_str(), "+" | "*") {
+                    action.effect =
+                        Some(self.read_clipboard(ClipboardEdit::Paste { after, mode }, count));
                 } else if let Some(values) = self.registers.get(&register).cloned() {
                     return self.paste(&values, after, count, mode);
                 }
@@ -1296,22 +1320,107 @@ impl Session {
 
     fn finish_find(&mut self, motion: CharacterMotion, key: &str) {
         let text = self.doc.slice(..);
-        let ch = match key {
-            "Enter" => {
-                self.selection = motion.search_line_ending(text, &self.selection);
-                return;
-            }
-            "Tab" => Some('\t'),
-            "Space" => Some(' '),
-            _ => {
-                let mut chars = key.chars();
-                chars.next().filter(|_| chars.next().is_none())
-            }
-        };
-        if let Some(ch) = ch {
+        if key == "Enter" {
+            self.selection = motion.search_line_ending(text, &self.selection);
+        } else if let Some(ch) = key_character(key) {
             self.selection = motion.search_char(text, &self.selection, ch);
             self.last_find = Some((motion, ch));
         }
+    }
+
+    // Adapted from helix-term's replace (MPL-2.0).
+    fn replace_character(&mut self, key: &str) -> Vec<Edit> {
+        let mut utf8 = [0; 4];
+        let replacement = if key == "Enter" {
+            self.line_ending.as_str()
+        } else if let Some(ch) = key_character(key) {
+            ch.encode_utf8(&mut utf8)
+        } else {
+            return Vec::new();
+        };
+        let transaction = self
+            .replacement_transaction(|text| Some(text.graphemes().map(|_| replacement).collect()));
+        let changes = self.edit(transaction);
+        self.normal_mode();
+        changes
+    }
+
+    // Adapted from helix-term's switch_case_impl and case converters (MPL-2.0).
+    fn change_case(&mut self, key: &str) -> Vec<Edit> {
+        let transaction = self.replacement_transaction(|text| {
+            let replacement: Tendril = match key {
+                "`" => text.chunks().map(str::to_lowercase).collect(),
+                "Alt-`" => text.chunks().map(str::to_uppercase).collect(),
+                _ => {
+                    let mut converted = String::new();
+                    for ch in text.chars() {
+                        if ch.is_lowercase() {
+                            converted.extend(ch.to_uppercase());
+                        } else if ch.is_uppercase() {
+                            converted.extend(ch.to_lowercase());
+                        } else {
+                            converted.push(ch);
+                        }
+                    }
+                    converted.into()
+                }
+            };
+            Some(replacement)
+        });
+        let changes = self.edit(transaction);
+        self.normal_mode();
+        changes
+    }
+
+    fn replacement_transaction(
+        &self,
+        mut replacement: impl FnMut(RopeSlice) -> Option<Tendril>,
+    ) -> Transaction {
+        let text = self.doc.slice(..);
+        Transaction::change_by_selection(&self.doc, &self.selection, |range| {
+            let insert = (!range.is_empty())
+                .then(|| replacement(range.slice(text)))
+                .flatten();
+            (range.from(), range.to(), insert)
+        })
+    }
+
+    // Adapted from helix-term's replace_with_yanked_impl (MPL-2.0).
+    fn replace_from_register(&mut self, values: &[String], count: usize) -> Action {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        let Some(last) = values.last() else {
+            return action;
+        };
+        let mut values = values.iter().chain(std::iter::repeat(last));
+        let line_ending = self.line_ending.as_str();
+        let transaction = self.replacement_transaction(|_| {
+            let value = values
+                .next()
+                .unwrap()
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            let value = if line_ending == "\n" {
+                value
+            } else {
+                value.replace('\n', line_ending)
+            };
+            let repeated = if value.is_empty() {
+                Some(value)
+            } else {
+                repeat_text(&value, count)
+            };
+            if repeated.is_none() {
+                action.message = Some("Not enough memory to replace with the register");
+            }
+            repeated.map(Tendril::from)
+        });
+        if action.message.is_none() {
+            action.changes = self.edit(transaction);
+        }
+        action
     }
 
     // Adapted from helix-term::commands::{indent, unindent} (MPL-2.0).
@@ -1606,7 +1715,7 @@ impl Session {
                     self.registers.insert(prompt.register.clone(), vec![query]);
                     action.registers_changed = true;
                 }
-            } else {
+            } else if matches!(phase, PromptPhase::Submit) {
                 action.message = Some("Invalid regex");
             }
         }
@@ -1669,6 +1778,13 @@ impl Session {
         });
         self.registers.insert(register, values);
         effect
+    }
+
+    fn read_clipboard(&mut self, edit: ClipboardEdit, count: usize) -> Effect {
+        self.next_clipboard = self.next_clipboard.wrapping_add(1);
+        let token = self.next_clipboard;
+        self.pending_clipboard = Some(PendingClipboard { token, count, edit });
+        Effect::ReadClipboard { token }
     }
 
     // Adapted from helix-term::commands::paste_impl (MPL-2.0).
@@ -1808,6 +1924,17 @@ fn unmodified_key(mut key: &str) -> &str {
         key = key.strip_prefix(modifier).unwrap_or(key);
     }
     key
+}
+
+fn key_character(key: &str) -> Option<char> {
+    match key {
+        "Tab" => Some('\t'),
+        "Space" => Some(' '),
+        _ => {
+            let mut chars = key.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        }
+    }
 }
 
 fn search_regex(query: &str) -> Option<rope::Regex> {

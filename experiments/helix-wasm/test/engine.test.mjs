@@ -209,6 +209,37 @@ test("WASM loader rejects invalid bytes without affecting open sessions", async 
   app.engine.destroy();
 });
 
+test("clipboard replacement captures its count and ignores replies after a document edit", async () => {
+  let resolve;
+  const app = session(
+    "one two\n",
+    () =>
+      new Promise((reply) => {
+        resolve = reply;
+      }),
+  );
+  const { engine } = app;
+  for (const key of ["w", "v", '"', "+", "2", "R"]) {
+    engine.handleKey(key);
+  }
+  assert.equal(engine.getMode(), "normal");
+  resolve("Z");
+  await Promise.resolve();
+  assert.equal(app.doc, "ZZtwo\n");
+  engine.handleKey("u");
+  assert.equal(app.doc, "one two\n");
+
+  for (const key of ['"', "+", "R"]) {
+    engine.handleKey(key);
+  }
+  app.replace(0, 1, "O");
+  resolve("stale");
+  await Promise.resolve();
+  assert.equal(app.doc, "One two\n");
+  assert.equal(app.errors.length, 1);
+  engine.destroy();
+});
+
 test("word motions avoid whole-document reads on small and large documents", (context) => {
   for (const size of [10_000, 1_000_000]) {
     const app = session("word ".repeat(size / 5) + "\n");

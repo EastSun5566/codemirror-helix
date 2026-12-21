@@ -138,21 +138,36 @@ function dispatch(
     annotations: [wasmAction.of(true), Transaction.addToHistory.of(false)],
     scrollIntoView: true,
   });
-  if (
+  if (!changes.length || !view.hasFocus) {
+    return;
+  }
+  const main = view.state.selection.main;
+  const insertedNewline =
     currentMode === ModeType.Insert &&
     mode === "insert" &&
-    view.hasFocus &&
-    view.state.selection.main.empty &&
-    changes.some(({ insert }) => insert.includes("\n"))
+    main.empty &&
+    changes.some(({ insert }) => insert.includes("\n"));
+  const root = view.root as typeof view.root & { getSelection?(): Selection | null };
+  const domSelection =
+    root.getSelection?.() ?? view.contentDOM.ownerDocument.getSelection();
+  if (!domSelection) {
+    return;
+  }
+  // Firefox can collapse a range when editing its text without moving its bounds.
+  if (
+    !main.empty &&
+    domSelection.isCollapsed &&
+    view.visibleRanges.some(({ from, to }) => from <= main.from && to >= main.to)
   ) {
-    // Firefox can reset the DOM caret when the transaction inserts a newline before it.
-    const caret = view.domAtPos(view.state.selection.main.head);
-    const root = view.root as typeof view.root & { getSelection?(): Selection | null };
-    const domSelection =
-      root.getSelection?.() ?? view.contentDOM.ownerDocument.getSelection();
+    const anchor = view.domAtPos(main.anchor);
+    const head = view.domAtPos(main.head);
+    domSelection.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
+  } else if (insertedNewline) {
+    // A newline inserted before the caret can reset its DOM position in Firefox.
+    const caret = view.domAtPos(main.head);
     if (
-      domSelection &&
-      (domSelection.focusNode !== caret.node || domSelection.focusOffset !== caret.offset)
+      domSelection.focusNode !== caret.node ||
+      domSelection.focusOffset !== caret.offset
     ) {
       domSelection.collapse(caret.node, caret.offset);
     }

@@ -378,7 +378,7 @@ export function createWasmEngine(
       .readClipboard()
       .then((text) => {
         if (destroyed || suspended || generation !== pendingClipboard) {
-          report("Clipboard paste discarded because the editor changed");
+          report("Clipboard edit discarded because the editor changed");
           return;
         }
         apply(request({ type: "clipboard", token: effect.token, text }));

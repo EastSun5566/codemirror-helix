@@ -82,6 +82,7 @@ export class CommandPanel implements Panel {
   private minorCommand: HTMLElement;
   private inputContainer: HTMLElement;
   private label: HTMLElement;
+  private inputLabel?: string;
   private message = false;
   private commandPopup: HTMLElement;
   private autocomplete: HTMLElement;
@@ -193,6 +194,7 @@ export class CommandPanel implements Panel {
   }
 
   private showInput(input: HTMLElement, label: string) {
+    this.inputLabel = label;
     this.label.textContent = label;
     $style(this.label, { color: "" });
 
@@ -526,8 +528,11 @@ export class CommandPanel implements Panel {
   clearMessage() {
     if (this.message) {
       this.message = false;
-      this.label.textContent = "";
-      $style(this.inputContainer, { visibility: "hidden" });
+      this.label.textContent = this.inputLabel ?? "";
+      $style(this.label, { color: "" });
+      $style(this.inputContainer, {
+        visibility: this.inputLabel === undefined ? "hidden" : "",
+      });
     }
   }
 
@@ -652,6 +657,7 @@ export class CommandPanel implements Panel {
   }
 
   private closeInput(hide = true, deferFocus = true) {
+    this.inputLabel = undefined;
     this.inputContainer.removeChild(this.inputContainer.lastChild!);
 
     if (hide) {
