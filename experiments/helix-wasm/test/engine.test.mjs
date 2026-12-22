@@ -168,6 +168,40 @@ test("runtime isolation and direct editor edits use the same Rust history", () =
   right.engine.destroy();
 });
 
+test("surround replacement previews both delimiters and cancels stale offsets", () => {
+  const original = [{ anchor: 3, head: 2 }];
+  const app = session("(one)\n", undefined, {
+    init: { version: 1, mode: "select", selections: original, registers: {}, search: "" },
+  });
+  const { engine } = app;
+  const preview = () => {
+    for (const key of ["m", "r", "("]) {
+      assert.equal(engine.handleKey(key), true);
+    }
+    assert.deepEqual(engine.snapshot().selections, [
+      { anchor: 0, head: 1 },
+      { anchor: 4, head: 5 },
+    ]);
+  };
+  preview();
+  assert.equal(engine.handleKey("Escape"), true);
+  assert.deepEqual(engine.snapshot().selections, original);
+  assert.equal(engine.getMode(), "select");
+  preview();
+  engine.resetMode();
+  assert.deepEqual(engine.snapshot().selections, original);
+  assert.equal(engine.getMode(), "normal");
+  preview();
+  app.replace(0, 0, "x");
+  assert.equal(engine.handleKey("{"), false);
+  assert.equal(app.doc, "x(one)\n");
+  engine.handleKey("u");
+  assert.equal(app.doc, "(one)\n");
+  assert.deepEqual(engine.snapshot().selections, original);
+  assert.deepEqual(app.errors, []);
+  engine.destroy();
+});
+
 test("clipboard preserves count and discards replies after edit or destroy", async () => {
   let resolve;
   const app = session(

@@ -10,6 +10,7 @@ use helix_core::{
     indent::{IndentStyle, auto_detect_indent_style, indent_level_for_line},
     line_ending::{auto_detect_line_ending, line_end_char_index, str_is_line_ending},
     movement::{self, Direction, Movement},
+    surround,
     textobject::{self, TextObject},
     unicode::segmentation::UnicodeSegmentation,
 };
@@ -124,7 +125,7 @@ struct Action {
     #[serde(skip_serializing_if = "Option::is_none")]
     effect: Option<Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'static str>,
+    message: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -166,8 +167,17 @@ struct PendingPrompt {
 }
 
 enum MatchPrefix {
-    Start(usize),
+    Start,
     Object(TextObject, usize),
+    AddSurround,
+    FindSurround {
+        count: usize,
+        replace: bool,
+    },
+    ReplaceSurround {
+        original: Selection,
+        positions: Vec<usize>,
+    },
 }
 
 enum PendingKey {
@@ -288,7 +298,7 @@ impl Session {
                 self.count = None;
                 self.register = None;
                 self.awaiting_register = false;
-                self.pending_key = None;
+                self.cancel_pending_key();
                 self.pending_prompt = None;
                 Action {
                     changes: self.normal_mode(),
@@ -298,7 +308,7 @@ impl Session {
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
                 self.pending_clipboard = None;
-                self.cancel_jump();
+                self.cancel_offset_preview();
                 self.selection = selection;
                 self.normalize();
                 Action::default()
@@ -319,7 +329,7 @@ impl Session {
                 }
                 let selection = decode_selection(&next, selection)?;
                 self.pending_clipboard = None;
-                self.cancel_jump();
+                self.cancel_offset_preview();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
                         transaction
@@ -814,16 +824,8 @@ impl Session {
             ..Action::default()
         };
         if key == "Escape" {
-            if matches!(
-                self.pending_key,
-                Some(
-                    PendingKey::Goto
-                        | PendingKey::Find(_)
-                        | PendingKey::Replace
-                        | PendingKey::Jump { .. }
-                )
-            ) {
-                self.pending_key = None;
+            if self.pending_key.is_some() {
+                self.cancel_pending_key();
                 self.count = None;
                 return action;
             }
@@ -831,7 +833,6 @@ impl Session {
             self.count = None;
             self.awaiting_register = false;
             self.register = None;
-            self.pending_key = None;
             self.pending_prompt = None;
             return action;
         }
@@ -849,14 +850,19 @@ impl Session {
             return action;
         }
         if !self.awaiting_register
-            && matches!(self.pending_key, None | Some(PendingKey::Goto))
+            && matches!(
+                self.pending_key,
+                None | Some(PendingKey::Goto | PendingKey::Match(MatchPrefix::Start))
+            )
             && self.read_count(key)
         {
             return action;
         }
         if let Some(pending) = self.pending_key.take() {
             match pending {
-                PendingKey::Match(prefix) => self.match_command(prefix, key, &mut action),
+                PendingKey::Match(prefix) => {
+                    self.match_command(prefix, key, key_value, &mut action)
+                }
                 PendingKey::Goto => {
                     let count = self.count.take();
                     if let Some(window) = window.filter(|_| matches!(key, "t" | "c" | "b" | "w")) {
@@ -989,9 +995,12 @@ impl Session {
             "I" | "A" => action.changes = self.insert_at_line_boundary(key == "A"),
             "o" | "O" => match self.open_line(key == "O", count) {
                 Ok(changes) => action.changes = changes,
-                Err(message) => action.message = Some(message),
+                Err(message) => action.message = Some(message.into()),
             },
-            "m" => self.pending_key = Some(PendingKey::Match(MatchPrefix::Start(count))),
+            "m" => {
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::Match(MatchPrefix::Start));
+            }
             "Ctrl-c" => {
                 let edit = helix_core::comment::toggle_line_comments(
                     &self.doc,
@@ -1027,7 +1036,7 @@ impl Session {
                     if let Some(regex) = search_regex(query) {
                         for _ in 0..count {
                             if !self.find_match(&regex, key == "N", self.mode == Mode::Select) {
-                                action.message = Some("No more matches");
+                                action.message = Some("No more matches".into());
                                 break;
                             }
                         }
@@ -1041,7 +1050,8 @@ impl Session {
                     self.normalize();
                     return action;
                 }
-                action.message = Some("Syntax selection requires a Helix Tree-sitter grammar");
+                action.message =
+                    Some("Syntax selection requires a Helix Tree-sitter grammar".into());
             }
             "y" | "d" | "c" | "Alt-d" | "Alt-c" => {
                 if !key.starts_with("Alt-") {
@@ -1087,11 +1097,14 @@ impl Session {
                         self.history.redo()
                     };
                     let Some(transaction) = transaction.cloned() else {
-                        action.message = Some(if key == "u" {
-                            "Already at oldest change"
-                        } else {
-                            "Already at newest change"
-                        });
+                        action.message = Some(
+                            (if key == "u" {
+                                "Already at oldest change"
+                            } else {
+                                "Already at newest change"
+                            })
+                            .into(),
+                        );
                         break;
                     };
                     self.apply(&transaction);
@@ -1221,9 +1234,20 @@ impl Session {
         }
     }
 
-    fn cancel_jump(&mut self) {
-        if matches!(self.pending_key, Some(PendingKey::Jump { .. })) {
-            self.pending_key = None;
+    fn cancel_pending_key(&mut self) {
+        if let Some(PendingKey::Match(MatchPrefix::ReplaceSurround { original, .. })) =
+            self.pending_key.take()
+        {
+            self.selection = original;
+        }
+    }
+
+    fn cancel_offset_preview(&mut self) {
+        if matches!(
+            self.pending_key,
+            Some(PendingKey::Jump { .. } | PendingKey::Match(MatchPrefix::ReplaceSurround { .. }))
+        ) {
+            self.cancel_pending_key();
         }
     }
 
@@ -1413,7 +1437,7 @@ impl Session {
                 repeat_text(&value, count)
             };
             if repeated.is_none() {
-                action.message = Some("Not enough memory to replace with the register");
+                action.message = Some("Not enough memory to replace with the register".into());
             }
             repeated.map(Tendril::from)
         });
@@ -1432,7 +1456,7 @@ impl Session {
             .flat_map(|(first, last)| first..=last);
         let transaction = if increase {
             let Some(indentation) = repeat_text(self.indent_style.as_str(), count) else {
-                action.message = Some("Not enough memory to indent the selection");
+                action.message = Some("Not enough memory to indent the selection".into());
                 return;
             };
             let indentation = Tendril::from(indentation);
@@ -1576,47 +1600,80 @@ impl Session {
     }
 
     // Adapted from helix-term::commands::select_textobject and match_brackets (MPL-2.0).
-    fn match_command(&mut self, prefix: MatchPrefix, key: &str, action: &mut Action) {
+    fn match_command(
+        &mut self,
+        prefix: MatchPrefix,
+        key: &str,
+        key_value: &str,
+        action: &mut Action,
+    ) {
         let text = self.doc.slice(..);
         #[cfg(target_os = "wasi")]
         let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
         match prefix {
-            MatchPrefix::Start(count) => match key {
-                "i" => {
-                    self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
-                        TextObject::Inside,
-                        count,
-                    )))
+            MatchPrefix::Start => {
+                let count = self.count.take().unwrap_or(1);
+                match key {
+                    "i" => {
+                        self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
+                            TextObject::Inside,
+                            count,
+                        )))
+                    }
+                    "a" => {
+                        self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
+                            TextObject::Around,
+                            count,
+                        )))
+                    }
+                    "s" => self.pending_key = Some(PendingKey::Match(MatchPrefix::AddSurround)),
+                    "r" | "d" => {
+                        self.pending_key = Some(PendingKey::Match(MatchPrefix::FindSurround {
+                            count,
+                            replace: key == "r",
+                        }));
+                    }
+                    "m" => {
+                        let extend = self.mode == Mode::Select;
+                        self.selection = self.selection.clone().transform(|range| {
+                            let pos = range.cursor(text);
+                            #[cfg(target_os = "wasi")]
+                            let matched = match syntax {
+                                Some(syntax) => {
+                                    helix_core::match_brackets::find_matching_bracket_fuzzy(
+                                        syntax, text, pos,
+                                    )
+                                }
+                                None => {
+                                    helix_core::match_brackets::find_matching_bracket_plaintext(
+                                        text, pos,
+                                    )
+                                }
+                            };
+                            #[cfg(not(target_os = "wasi"))]
+                            let matched =
+                                helix_core::match_brackets::find_matching_bracket_plaintext(
+                                    text, pos,
+                                );
+                            matched.map_or(range, |pos| range.put_cursor(text, pos, extend))
+                        });
+                    }
+                    _ => action.handled = false,
                 }
-                "a" => {
-                    self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
-                        TextObject::Around,
-                        count,
-                    )))
+            }
+            MatchPrefix::AddSurround => action.changes = self.add_surround(key_value),
+            MatchPrefix::FindSurround { count, replace } => {
+                self.find_surround(key_value, count, replace, action);
+            }
+            MatchPrefix::ReplaceSurround {
+                original,
+                positions,
+            } => {
+                self.selection = original;
+                if let Some(ch) = surround_character(key_value) {
+                    action.changes = self.replace_surround(positions, ch);
                 }
-                "m" => {
-                    let extend = self.mode == Mode::Select;
-                    self.selection = self.selection.clone().transform(|range| {
-                        let pos = range.cursor(text);
-                        #[cfg(target_os = "wasi")]
-                        let matched = match syntax {
-                            Some(syntax) => {
-                                helix_core::match_brackets::find_matching_bracket_fuzzy(
-                                    syntax, text, pos,
-                                )
-                            }
-                            None => helix_core::match_brackets::find_matching_bracket_plaintext(
-                                text, pos,
-                            ),
-                        };
-                        #[cfg(not(target_os = "wasi"))]
-                        let matched =
-                            helix_core::match_brackets::find_matching_bracket_plaintext(text, pos);
-                        matched.map_or(range, |pos| range.put_cursor(text, pos, extend))
-                    });
-                }
-                _ => action.handled = false,
-            },
+            }
             MatchPrefix::Object(kind, count) => {
                 let Some(character) = key.chars().next().filter(|_| key.chars().count() == 1)
                 else {
@@ -1640,7 +1697,8 @@ impl Session {
                         self.normalize();
                         return;
                     }
-                    action.message = Some("This text object requires a Helix Tree-sitter grammar");
+                    action.message =
+                        Some("This text object requires a Helix Tree-sitter grammar".into());
                     return;
                 }
                 self.selection = self.selection.clone().transform(|range| match character {
@@ -1671,6 +1729,95 @@ impl Session {
         self.normalize();
     }
 
+    // Adapted from helix-term's surround_add (MPL-2.0).
+    fn add_surround(&mut self, key: &str) -> Vec<Edit> {
+        let (open, close): (Tendril, Tendril) = if key == "Enter" {
+            let ending = self.line_ending.as_str();
+            (ending.into(), ending.into())
+        } else if let Some(ch) = surround_character(key) {
+            let (open, close) = helix_core::match_brackets::get_pair(ch);
+            (open.to_string().into(), close.to_string().into())
+        } else {
+            return Vec::new();
+        };
+        let width = open.chars().count() + close.chars().count();
+        let mut changes = Vec::with_capacity(self.selection.len() * 2);
+        let mut ranges = SmallVec::with_capacity(self.selection.len());
+        for (index, range) in self.selection.iter().enumerate() {
+            changes.push((range.from(), range.from(), Some(open.clone())));
+            changes.push((range.to(), range.to(), Some(close.clone())));
+            let offset = index * width;
+            ranges.push(
+                Range::new(range.from() + offset, range.to() + offset + width)
+                    .with_direction(range.direction()),
+            );
+        }
+        let transaction = Transaction::change(&self.doc, changes.into_iter())
+            .with_selection(Selection::new(ranges, self.selection.primary_index()));
+        let changes = self.edit(transaction);
+        self.normal_mode();
+        changes
+    }
+
+    // Adapted from helix-term's surround_replace and surround_delete (MPL-2.0).
+    fn find_surround(&mut self, key: &str, count: usize, replace: bool, action: &mut Action) {
+        let Some(ch) = surround_character(key) else {
+            return;
+        };
+        #[cfg(target_os = "wasi")]
+        let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
+        #[cfg(not(target_os = "wasi"))]
+        let syntax = None;
+        let mut positions = match surround::get_surround_pos(
+            syntax,
+            self.doc.slice(..),
+            &self.selection,
+            (ch != 'm').then_some(ch),
+            count,
+        ) {
+            Ok(positions) => positions,
+            Err(error) => {
+                action.message = Some(error.to_string());
+                return;
+            }
+        };
+        if replace {
+            let ranges = positions.iter().copied().map(Range::point).collect();
+            let preview = Selection::new(ranges, self.selection.primary_index() * 2);
+            let original = std::mem::replace(&mut self.selection, preview);
+            self.pending_key = Some(PendingKey::Match(MatchPrefix::ReplaceSurround {
+                original,
+                positions,
+            }));
+        } else {
+            positions.sort_unstable();
+            let transaction = Transaction::change(
+                &self.doc,
+                positions.into_iter().map(|pos| (pos, pos + 1, None)),
+            );
+            action.changes = self.edit(transaction);
+            self.normal_mode();
+        }
+    }
+
+    fn replace_surround(&mut self, positions: Vec<usize>, ch: char) -> Vec<Edit> {
+        let (open, close) = helix_core::match_brackets::get_pair(ch);
+        let mut replacements: Vec<_> = positions
+            .chunks_exact(2)
+            .flat_map(|pair| [(pair[0], open), (pair[1], close)])
+            .collect();
+        replacements.sort_unstable();
+        let transaction = Transaction::change(
+            &self.doc,
+            replacements
+                .into_iter()
+                .map(|(pos, ch)| (pos, pos + 1, Some(ch.to_string().into()))),
+        );
+        let changes = self.edit(transaction);
+        self.normal_mode();
+        changes
+    }
+
     // The native regex prompt replays each preview from the original selection.
     fn prompt(&mut self, phase: PromptPhase, query: String) -> Action {
         let mut action = Action {
@@ -1699,7 +1846,7 @@ impl Session {
                         ) {
                             self.selection = selection;
                         } else {
-                            action.message = Some("nothing selected");
+                            action.message = Some("nothing selected".into());
                         }
                     }
                     PromptKind::SplitSelection => {
@@ -1716,7 +1863,7 @@ impl Session {
                     action.registers_changed = true;
                 }
             } else if matches!(phase, PromptPhase::Submit) {
-                action.message = Some("Invalid regex");
+                action.message = Some("Invalid regex".into());
             }
         }
         if matches!(phase, PromptPhase::Update) {
@@ -1822,7 +1969,7 @@ impl Session {
                     .checked_mul(count)
                     .is_some_and(|bytes| repeated.try_reserve_exact(bytes).is_ok())
                 {
-                    action.message = Some("Not enough memory to paste the register");
+                    action.message = Some("Not enough memory to paste the register".into());
                     return (pos, pos, None);
                 }
                 if !value.is_empty() {
@@ -1935,6 +2082,10 @@ fn key_character(key: &str) -> Option<char> {
             chars.next().filter(|_| chars.next().is_none())
         }
     }
+}
+
+fn surround_character(key: &str) -> Option<char> {
+    key_character(key).filter(|ch| *ch != '\t')
 }
 
 fn search_regex(query: &str) -> Option<rope::Regex> {
