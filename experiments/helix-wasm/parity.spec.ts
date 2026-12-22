@@ -44,6 +44,7 @@ const indented = "root\n  inside\nnext\n";
 const navigation = "alpha\n  beta 🙂 end\n\n  gamma\nomega\n";
 const wrapped = "one two three four five six seven eight nine ten\nsecond line\nlast\n";
 const separators = "a,b,c,,d\nnext, end\n";
+const paragraphs = "alpha, beta\nfirst\n\nsecond 🙂\n   \n\n\nthird\nlast";
 const viewportText = Array.from(
   { length: 32 },
   (_, i) => `line${i} alpha beta gamma\n`,
@@ -51,6 +52,41 @@ const viewportText = Array.from(
 const windowed = { rows: 8, scrolloff: 0 };
 const scrolled = { ...windowed, scrollAtCursorLine: true };
 const cases: Fixture[] = [
+  { text: paragraphs, start: [1, 2], keys: "]p" },
+  { text: paragraphs, start: [1, 2], keys: "2]p" },
+  { text: paragraphs, start: [1, 2], keys: "]2p" },
+  { text: paragraphs, start: [4, 4], keys: "[p" },
+  { text: paragraphs, start: [8, 1], keys: "[p" },
+  { text: paragraphs, start: [9, 3], keys: "2[p" },
+  { text: paragraphs, start: [1, 2], keys: "99]p" },
+  { text: paragraphs, start: [9, 4], keys: "99[p" },
+  { text: paragraphs, start: [9, 4], keys: "]p" },
+  { text: paragraphs, start: [1, 1], keys: "v]p" },
+  { text: paragraphs, start: [8, 3], keys: "vh[p" },
+  { text: paragraphs, start: [1, 2], keys: ["v", "]", "Escape"] },
+  { text: paragraphs, start: [1, 2], keys: ["]", "p", "Alt-."] },
+  { text: paragraphs, start: [1, 2], keys: ["]", "p", "v", "Alt-."] },
+  { text: paragraphs, start: [1, 1], keys: ["f", ",", "]", "p", "2", "Alt-."] },
+  { text: paragraphs, start: [1, 1], keys: ["]", "p", "g", "g", "f", ",", "Alt-."] },
+  { text: paragraphs, start: [1, 1], keys: ["%", "Alt-s", "Alt-;", "]", "p"] },
+  { text: "first\nsecond\n", start: [1, 3], keys: ["[", " ", "u", "U"] },
+  { text: "first\nsecond\n", start: [1, 3], keys: ["3", "]", " ", "u", "U"] },
+  { text: "first\nsecond\n", start: [1, 3], keys: ["[", "2", " "] },
+  { text: "last line", start: [1, 5], keys: ["]", " "] },
+  { text: "last\n", start: [1, 2], keys: ["]", " "] },
+  { text: "", start: [1, 1], keys: ["]", " "] },
+  { text: "one\ntwo\nthree\n", start: [1, 2], keys: ["v", "j", "Alt-;", "[", " "] },
+  { text: "one\ntwo\nthree\n", start: [1, 2], keys: ["v", "j", "]", " "] },
+  {
+    text: "one\ntwo\n",
+    start: [1, 1],
+    keys: ["%", "Alt-s", "Alt-;", "[", " ", "u", "U"],
+  },
+  {
+    text: "one two\nlast\n",
+    start: [1, 1],
+    keys: ["%", "s", "o", "n", "e", "|", "t", "w", "o", "Enter", "]", " "],
+  },
   { text: words, start: [1, 1], keys: "wms(" },
   { text: words, start: [1, 1], keys: "3wms)uU" },
   { text: words, start: [1, 1], keys: "vwms:" },

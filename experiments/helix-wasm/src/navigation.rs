@@ -3,12 +3,42 @@ use helix_core::{
     chars::char_is_word,
     graphemes,
     line_ending::line_end_char_index,
-    movement::{self, Direction},
+    movement::{self, Direction, Movement},
     search,
 };
 use helix_stdx::rope::RopeSliceExt;
 
 pub(crate) const JUMP_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+
+#[derive(Clone, Copy)]
+pub(crate) enum RepeatableMotion {
+    Find(CharacterMotion, char),
+    Paragraph { direction: Direction, count: usize },
+}
+
+impl RepeatableMotion {
+    pub(crate) fn apply(self, text: RopeSlice, selection: &Selection, extend: bool) -> Selection {
+        match self {
+            Self::Find(motion, ch) => motion.search_char(text, selection, ch),
+            Self::Paragraph { direction, count } => {
+                // Adapted from helix-term's goto_para_impl (MPL-2.0).
+                let motion = match direction {
+                    Direction::Forward => movement::move_next_paragraph,
+                    Direction::Backward => movement::move_prev_paragraph,
+                };
+                let behavior = if extend {
+                    Movement::Extend
+                } else {
+                    Movement::Move
+                };
+                selection
+                    .clone()
+                    .transform(|range| motion(text, range, count, behavior))
+                    .ensure_invariants(text)
+            }
+        }
+    }
+}
 
 // Adapted from helix-term's jump_to_word (MPL-2.0).
 pub(crate) fn jump_words(

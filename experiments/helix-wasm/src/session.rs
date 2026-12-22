@@ -18,7 +18,9 @@ use helix_stdx::rope::{self, RopeSliceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::navigation::{CharacterMotion, JUMP_ALPHABET, jump_selection, jump_words};
+use crate::navigation::{
+    CharacterMotion, JUMP_ALPHABET, RepeatableMotion, jump_selection, jump_words,
+};
 
 type Registers = BTreeMap<String, Vec<String>>;
 
@@ -181,6 +183,7 @@ enum MatchPrefix {
 }
 
 enum PendingKey {
+    Bracket(Direction),
     Match(MatchPrefix),
     Goto,
     Find(CharacterMotion),
@@ -224,7 +227,7 @@ pub struct Session {
     pending_clipboard: Option<PendingClipboard>,
     pending_prompt: Option<PendingPrompt>,
     pending_key: Option<PendingKey>,
-    last_find: Option<(CharacterMotion, char)>,
+    last_motion: Option<RepeatableMotion>,
     last_search_register: String,
     line_comment: Option<String>,
     indent_style: IndentStyle,
@@ -264,7 +267,7 @@ impl Session {
             pending_clipboard: None,
             pending_prompt: None,
             pending_key: None,
-            last_find: None,
+            last_motion: None,
             last_search_register: "/".into(),
             line_comment: init
                 .line_comment
@@ -852,7 +855,11 @@ impl Session {
         if !self.awaiting_register
             && matches!(
                 self.pending_key,
-                None | Some(PendingKey::Goto | PendingKey::Match(MatchPrefix::Start))
+                None | Some(
+                    PendingKey::Bracket(_)
+                        | PendingKey::Goto
+                        | PendingKey::Match(MatchPrefix::Start)
+                )
             )
             && self.read_count(key)
         {
@@ -860,6 +867,17 @@ impl Session {
         }
         if let Some(pending) = self.pending_key.take() {
             match pending {
+                PendingKey::Bracket(direction) => {
+                    let count = self.count.take().unwrap_or(1);
+                    match key {
+                        "p" => self.apply_motion(RepeatableMotion::Paragraph { direction, count }),
+                        "Space" => match self.add_blank_lines(direction, count) {
+                            Ok(changes) => action.changes = changes,
+                            Err(message) => action.message = Some(message.into()),
+                        },
+                        _ => (),
+                    }
+                }
                 PendingKey::Match(prefix) => {
                     self.match_command(prefix, key, key_value, &mut action)
                 }
@@ -935,6 +953,15 @@ impl Session {
                 self.count = count_prefix;
                 self.pending_key = Some(PendingKey::Goto);
             }
+            "[" | "]" => {
+                let direction = if key == "]" {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                };
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::Bracket(direction));
+            }
             "G" => {
                 if let Some(line) = count_prefix {
                     self.goto_line(line - 1, false);
@@ -950,9 +977,13 @@ impl Session {
                 )));
             }
             "Alt-." => {
-                if let Some((motion, ch)) = self.last_find {
+                if let Some(motion) = self.last_motion {
                     for _ in 0..count {
-                        let next = motion.search_char(self.doc.slice(..), &self.selection, ch);
+                        let next = motion.apply(
+                            self.doc.slice(..),
+                            &self.selection,
+                            self.mode == Mode::Select,
+                        );
                         if self.selection == next {
                             break;
                         }
@@ -1343,13 +1374,42 @@ impl Session {
     }
 
     fn finish_find(&mut self, motion: CharacterMotion, key: &str) {
-        let text = self.doc.slice(..);
         if key == "Enter" {
-            self.selection = motion.search_line_ending(text, &self.selection);
+            self.selection = motion.search_line_ending(self.doc.slice(..), &self.selection);
         } else if let Some(ch) = key_character(key) {
-            self.selection = motion.search_char(text, &self.selection, ch);
-            self.last_find = Some((motion, ch));
+            self.apply_motion(RepeatableMotion::Find(motion, ch));
         }
+    }
+
+    fn apply_motion(&mut self, motion: RepeatableMotion) {
+        self.selection = motion.apply(
+            self.doc.slice(..),
+            &self.selection,
+            self.mode == Mode::Select,
+        );
+        self.last_motion = Some(motion);
+    }
+
+    // Adapted from helix-term's add_newline_impl (MPL-2.0).
+    fn add_blank_lines(
+        &mut self,
+        direction: Direction,
+        count: usize,
+    ) -> Result<Vec<Edit>, &'static str> {
+        let lines = repeat_text(self.line_ending.as_str(), count)
+            .ok_or("Not enough memory to add blank lines")?;
+        let lines = Tendril::from(lines);
+        let text = self.doc.slice(..);
+        let transaction = Transaction::change_by_selection(&self.doc, &self.selection, |range| {
+            let (first, last) = range.line_range(text);
+            let line = match direction {
+                Direction::Backward => first,
+                Direction::Forward => last + 1,
+            };
+            let pos = text.line_to_char(line);
+            (pos, pos, Some(lines.clone()))
+        });
+        Ok(self.edit(transaction))
     }
 
     // Adapted from helix-term's replace (MPL-2.0).
