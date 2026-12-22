@@ -39,6 +39,7 @@ function session(doc, clipboard = async () => "", options = {}, host = {}) {
     {
       ...options,
       onStatus(event) {
+        options.onStatus?.(event);
         if (event.type === "error") {
           errors.push(event.message);
         }
@@ -102,6 +103,28 @@ test("pending navigation accepts punctuation before host bindings and honors res
   assert.equal(engine.handleKey("z"), false);
   engine.handleKey(":");
   assert.deepEqual(prompts, ["command", "command", "command"]);
+  engine.destroy();
+});
+
+test("syntax navigation without a grammar leaves the selection unchanged and reports the reason", () => {
+  const messages = [];
+  const app = session("one two\n", undefined, {
+    onStatus: (event) => {
+      if (event.type === "message") {
+        messages.push(event.message);
+      }
+    },
+  });
+  const { engine } = app;
+  const selection = engine.snapshot().selections;
+  for (const key of ["]", "f", "Alt-."]) {
+    assert.equal(engine.handleKey(key), true);
+    assert.deepEqual(engine.snapshot().selections, selection);
+  }
+  assert.deepEqual(
+    messages,
+    Array(2).fill("Syntax-tree is not available in current buffer"),
+  );
   engine.destroy();
 });
 

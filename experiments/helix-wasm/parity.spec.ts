@@ -52,6 +52,8 @@ const viewportText = Array.from(
 const windowed = { rows: 8, scrolloff: 0 };
 const scrolled = { ...windowed, scrollAtCursorLine: true };
 const cases: Fixture[] = [
+  { text: words, start: [1, 2], keys: "]f" },
+  { text: words, start: [1, 2], keys: ["v", "[", "c", "Alt-."] },
   { text: paragraphs, start: [1, 2], keys: "]p" },
   { text: paragraphs, start: [1, 2], keys: "2]p" },
   { text: paragraphs, start: [1, 2], keys: "]2p" },
@@ -473,6 +475,168 @@ const cases: Fixture[] = [
 ];
 
 if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
+  const firstFunction = "function first(alpha, beta) { return alpha; }";
+  const secondFunction = "function second(gamma, delta) { return delta; }";
+  const functions = `// lead 🙂\n${firstFunction}\n// between\n${secondFunction}\n// tail\n`;
+  const classes = "// lead\nclass First {}\n\nclass Second {}\n// tail\n";
+  const entries = '{"first":1,"second":2,"third":3}\n';
+  const enumEntries = "// lead\nenum Kind { First = 1, Second = 2 }\n";
+  const components =
+    "// lead\nconst First = () => <Card />;\nconst Second = () => <Other />;\n";
+  cases.push(
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: "]f",
+      syntaxFragment: firstFunction,
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [5, 2],
+      keys: "[f",
+      syntaxFragment: secondFunction,
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: "2]f",
+      syntaxFragment: secondFunction,
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: "]2f",
+      syntaxFragment: secondFunction,
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [5, 2],
+      keys: "2[f",
+      syntaxFragment: firstFunction,
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: ["]", "f", "Alt-."],
+      syntaxFragment: secondFunction,
+    },
+    { text: functions, language: "javascript", start: [5, 2], keys: "v[f" },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: ["]", "f", "v", "Alt-."],
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: ["]", "f", "d", "Alt-."],
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: ["A", "Z", "Escape", "]", "f"],
+      syntaxFragment: firstFunction,
+    },
+    { text: functions, language: "javascript", start: [2, 1], keys: "]a" },
+    { text: functions, language: "javascript", start: [4, 45], keys: "[a" },
+    {
+      text: functions,
+      language: "javascript",
+      start: [2, 2],
+      keys: "]c",
+      syntaxFragment: "// between",
+    },
+    {
+      text: functions,
+      language: "javascript",
+      start: [4, 2],
+      keys: "[c",
+      syntaxFragment: "// between",
+    },
+    { text: functions, language: "javascript", start: [1, 1], keys: "]T" },
+    {
+      text: functions,
+      language: "javascript",
+      start: [1, 1],
+      keys: [
+        "%",
+        "s",
+        "l",
+        "e",
+        "a",
+        "d",
+        "|",
+        "b",
+        "e",
+        "t",
+        "w",
+        "e",
+        "e",
+        "n",
+        "Enter",
+        "]",
+        "f",
+      ],
+    },
+    {
+      text: `// lead\n${firstFunction}`,
+      language: "javascript",
+      start: [1, 2],
+      keys: "]f",
+    },
+    {
+      text: classes,
+      language: "javascript",
+      start: [1, 1],
+      keys: "]t",
+      syntaxFragment: "class First {}",
+    },
+    {
+      text: classes,
+      language: "javascript",
+      start: [5, 2],
+      keys: "[t",
+      syntaxFragment: "class Second {}",
+    },
+    {
+      text: entries,
+      language: "json",
+      start: [1, 1],
+      keys: "]e",
+      syntaxFragment: '"first":1',
+    },
+    {
+      text: entries,
+      language: "json",
+      start: [1, 1],
+      keys: "2]e",
+      syntaxFragment: '"second":2',
+    },
+    {
+      text: entries,
+      language: "json",
+      start: [1, entries.indexOf('"third"') + 3],
+      keys: "[e",
+      syntaxFragment: '"second":2',
+    },
+    { text: enumEntries, language: "typescript", start: [1, 1], keys: "]e" },
+    {
+      text: components,
+      language: "tsx",
+      start: [1, 1],
+      keys: "2]f",
+      syntaxFragment: "() => <Other />",
+    },
+  );
   const json = '{"key":[10,20,30],"nested":{"other":true}}\n';
   const first = json.indexOf("10") + 1;
   const middle = json.indexOf("20") + 1;

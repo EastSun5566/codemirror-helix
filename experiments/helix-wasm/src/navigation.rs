@@ -13,13 +13,27 @@ pub(crate) const JUMP_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 #[derive(Clone, Copy)]
 pub(crate) enum RepeatableMotion {
     Find(CharacterMotion, char),
-    Paragraph { direction: Direction, count: usize },
+    Paragraph {
+        direction: Direction,
+        count: usize,
+    },
+    Syntax {
+        object: &'static str,
+        direction: Direction,
+        count: usize,
+    },
 }
 
 impl RepeatableMotion {
-    pub(crate) fn apply(self, text: RopeSlice, selection: &Selection, extend: bool) -> Selection {
+    pub(crate) fn apply(
+        self,
+        text: RopeSlice,
+        selection: &Selection,
+        extend: bool,
+        #[cfg(target_os = "wasi")] syntax: Option<&crate::syntax::SyntaxSession>,
+    ) -> Result<Selection, &'static str> {
         match self {
-            Self::Find(motion, ch) => motion.search_char(text, selection, ch),
+            Self::Find(motion, ch) => Ok(motion.search_char(text, selection, ch)),
             Self::Paragraph { direction, count } => {
                 // Adapted from helix-term's goto_para_impl (MPL-2.0).
                 let motion = match direction {
@@ -31,10 +45,25 @@ impl RepeatableMotion {
                 } else {
                     Movement::Move
                 };
-                selection
+                Ok(selection
                     .clone()
                     .transform(|range| motion(text, range, count, behavior))
-                    .ensure_invariants(text)
+                    .ensure_invariants(text))
+            }
+            Self::Syntax {
+                object,
+                direction,
+                count,
+            } => {
+                #[cfg(target_os = "wasi")]
+                if let Some(syntax) = syntax {
+                    return Ok(
+                        syntax.goto_object(text, selection, object, direction, count, extend)
+                    );
+                }
+                #[cfg(not(target_os = "wasi"))]
+                let _ = (object, direction, count);
+                Err("Syntax-tree is not available in current buffer")
             }
         }
     }

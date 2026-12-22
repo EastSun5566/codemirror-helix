@@ -870,12 +870,28 @@ impl Session {
                 PendingKey::Bracket(direction) => {
                     let count = self.count.take().unwrap_or(1);
                     match key {
-                        "p" => self.apply_motion(RepeatableMotion::Paragraph { direction, count }),
+                        "p" => self.apply_motion(
+                            RepeatableMotion::Paragraph { direction, count },
+                            1,
+                            &mut action,
+                        ),
                         "Space" => match self.add_blank_lines(direction, count) {
                             Ok(changes) => action.changes = changes,
                             Err(message) => action.message = Some(message.into()),
                         },
-                        _ => (),
+                        _ => {
+                            if let Some(object) = key_character(key).and_then(syntax_object_name) {
+                                self.apply_motion(
+                                    RepeatableMotion::Syntax {
+                                        object,
+                                        direction,
+                                        count,
+                                    },
+                                    1,
+                                    &mut action,
+                                );
+                            }
+                        }
                     }
                 }
                 PendingKey::Match(prefix) => {
@@ -889,7 +905,7 @@ impl Session {
                         self.goto_key(key, count, viewport);
                     }
                 }
-                PendingKey::Find(motion) => self.finish_find(motion, key_value),
+                PendingKey::Find(motion) => self.finish_find(motion, key_value, &mut action),
                 PendingKey::Replace => action.changes = self.replace_character(key_value),
                 PendingKey::Jump { words, first } => self.jump_key(key, words, first),
             }
@@ -978,17 +994,7 @@ impl Session {
             }
             "Alt-." => {
                 if let Some(motion) = self.last_motion {
-                    for _ in 0..count {
-                        let next = motion.apply(
-                            self.doc.slice(..),
-                            &self.selection,
-                            self.mode == Mode::Select,
-                        );
-                        if self.selection == next {
-                            break;
-                        }
-                        self.selection = next;
-                    }
+                    self.apply_motion(motion, count, &mut action);
                 }
             }
             "%" => self.selection = Selection::single(0, self.doc.len_chars()),
@@ -1373,21 +1379,34 @@ impl Session {
             .transform(|range| range.put_cursor(text, pos, extend));
     }
 
-    fn finish_find(&mut self, motion: CharacterMotion, key: &str) {
+    fn finish_find(&mut self, motion: CharacterMotion, key: &str, action: &mut Action) {
         if key == "Enter" {
             self.selection = motion.search_line_ending(self.doc.slice(..), &self.selection);
         } else if let Some(ch) = key_character(key) {
-            self.apply_motion(RepeatableMotion::Find(motion, ch));
+            self.apply_motion(RepeatableMotion::Find(motion, ch), 1, action);
         }
     }
 
-    fn apply_motion(&mut self, motion: RepeatableMotion) {
-        self.selection = motion.apply(
-            self.doc.slice(..),
-            &self.selection,
-            self.mode == Mode::Select,
-        );
+    fn apply_motion(&mut self, motion: RepeatableMotion, repeats: usize, action: &mut Action) {
         self.last_motion = Some(motion);
+        let text = self.doc.slice(..);
+        let extend = self.mode == Mode::Select;
+        for _ in 0..repeats {
+            match motion.apply(
+                text,
+                &self.selection,
+                extend,
+                #[cfg(target_os = "wasi")]
+                self.syntax.as_ref(),
+            ) {
+                Ok(next) if next != self.selection => self.selection = next,
+                Ok(_) => break,
+                Err(message) => {
+                    action.message = Some(message.into());
+                    break;
+                }
+            }
+        }
     }
 
     // Adapted from helix-term's add_newline_impl (MPL-2.0).
@@ -1739,16 +1758,7 @@ impl Session {
                 else {
                     return;
                 };
-                let object_name = match character {
-                    'f' => Some("function"),
-                    'a' => Some("parameter"),
-                    't' => Some("class"),
-                    'c' => Some("comment"),
-                    'e' => Some("entry"),
-                    'T' => Some("test"),
-                    _ => None,
-                };
-                if let Some(_object_name) = object_name {
+                if let Some(_object_name) = syntax_object_name(character) {
                     #[cfg(target_os = "wasi")]
                     if let Some(syntax) = &self.syntax {
                         self.selection = self.selection.clone().transform(|range| {
@@ -2146,6 +2156,18 @@ fn key_character(key: &str) -> Option<char> {
 
 fn surround_character(key: &str) -> Option<char> {
     key_character(key).filter(|ch| *ch != '\t')
+}
+
+fn syntax_object_name(ch: char) -> Option<&'static str> {
+    match ch {
+        'f' => Some("function"),
+        'a' => Some("parameter"),
+        't' => Some("class"),
+        'c' => Some("comment"),
+        'e' => Some("entry"),
+        'T' => Some("test"),
+        _ => None,
+    }
 }
 
 fn search_regex(query: &str) -> Option<rope::Regex> {

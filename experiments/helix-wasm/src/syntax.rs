@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use helix_core::{
     ChangeSet, Range, Rope, RopeSlice, Selection, Syntax,
     indent::{self, IndentStyle},
+    movement::{Direction, goto_treesitter_object},
     object,
     syntax::{Loader, config::IndentationHeuristic},
     textobject::{self, TextObject},
@@ -95,6 +96,44 @@ impl SyntaxSession {
         count: usize,
     ) -> Range {
         textobject::textobject_treesitter(text, range, kind, name, &self.syntax, &LOADER, count)
+    }
+
+    // Adapted from helix-term's goto_ts_object_impl (MPL-2.0).
+    pub fn goto_object(
+        &self,
+        text: RopeSlice,
+        selection: &Selection,
+        object: &str,
+        direction: Direction,
+        count: usize,
+        extend: bool,
+    ) -> Selection {
+        let root = self.syntax.tree().root_node();
+        selection
+            .clone()
+            .transform(|range| {
+                let target = goto_treesitter_object(
+                    text,
+                    range,
+                    object,
+                    direction,
+                    &root,
+                    &self.syntax,
+                    &LOADER,
+                    count,
+                );
+                if extend {
+                    let head = if target.head < range.anchor {
+                        target.anchor
+                    } else {
+                        target.head
+                    };
+                    Range::new(range.anchor, head)
+                } else {
+                    target.with_direction(direction)
+                }
+            })
+            .ensure_invariants(text)
     }
 
     // Adapted from helix-term's syntax selection commands (MPL-2.0).
