@@ -52,6 +52,7 @@ const viewportText = Array.from(
 const windowed = { rows: 8, scrolloff: 0 };
 const scrolled = { ...windowed, scrollAtCursorLine: true };
 const cases: Fixture[] = [
+  { text: separators, start: [1, 1], keys: ["f", ",", "Alt-a", "Alt-."] },
   { text: words, start: [1, 2], keys: "]f" },
   { text: words, start: [1, 2], keys: ["v", "[", "c", "Alt-."] },
   { text: paragraphs, start: [1, 2], keys: "]p" },
@@ -475,6 +476,91 @@ const cases: Fixture[] = [
 ];
 
 if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
+  const nested = '{"items":[10,20,30],"next":42}\n';
+  const inner = nested.indexOf("20") + 1;
+  const children = "const result = fn(alpha, beta, gamma);\n";
+  const callArgument = children.indexOf("beta") + 2;
+  const tsNodes = "const item: Thing = { count: 7 };\n";
+  const tsStart = tsNodes.indexOf("count") + 3;
+  const jsxNodes = 'const node = <Card title="示例"><Item /><Item /></Card>;\n';
+  const jsxStart = jsxNodes.indexOf("Item") + 2;
+  cases.push(
+    { text: nested, start: [1, inner], language: "json", keys: ["Alt-a"] },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: ["Alt-o", "Alt-o", "Alt-I"],
+    },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: ["Alt-o", "Alt-o", "Alt-Shift-ArrowDown"],
+    },
+    { text: nested, start: [1, inner], language: "json", keys: ["Alt-e"] },
+    { text: nested, start: [1, inner + 1], language: "json", keys: ["Alt-b"] },
+    { text: nested, start: [1, inner], language: "json", keys: ["Alt-b", "Alt-."] },
+    { text: nested, start: [1, inner], language: "json", keys: ["v", "Alt-e"] },
+    {
+      text: nested,
+      start: [1, inner + 1],
+      language: "json",
+      keys: ["v", "Alt-b", "Alt-."],
+    },
+    { text: nested, start: [1, inner], language: "json", keys: ["Alt-b", "v", "Alt-."] },
+    { text: nested, start: [1, inner], language: "json", keys: ["3", "Alt-e"] },
+    { text: nested, start: [1, inner], language: "json", keys: ["Alt-o", "2", "Alt-."] },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: ["Alt-o", "Alt-.", "Alt-i", "Alt-."],
+    },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: ["Alt-o", "Alt-a", "Alt-p", "Alt-."],
+    },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: [
+        "Alt-ArrowUp",
+        "Alt-ArrowUp",
+        "Alt-ArrowDown",
+        "Alt-ArrowRight",
+        "Alt-ArrowLeft",
+      ],
+    },
+    {
+      text: nested,
+      start: [1, inner + 1],
+      language: "json",
+      keys: ["Alt-;", "Alt-a", "Alt-;"],
+    },
+    {
+      text: nested,
+      start: [1, inner],
+      language: "json",
+      keys: ["Alt-o", "Alt-o", "Alt-I", "d", "u"],
+    },
+    { text: children, start: [1, callArgument], language: "javascript", keys: ["Alt-a"] },
+    {
+      text: tsNodes,
+      start: [1, tsStart],
+      language: "typescript",
+      keys: ["Alt-o", "Alt-e", "Alt-."],
+    },
+    {
+      text: jsxNodes,
+      start: [1, jsxStart],
+      language: "tsx",
+      keys: ["Alt-o", "Alt-b", "Alt-."],
+    },
+  );
   const firstFunction = "function first(alpha, beta) { return alpha; }";
   const secondFunction = "function second(gamma, delta) { return delta; }";
   const functions = `// lead 🙂\n${firstFunction}\n// between\n${secondFunction}\n// tail\n`;
@@ -875,6 +961,11 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   End: "\x1b[F",
   Tab: "\t",
   ArrowDown: "\x1b[B",
+  "Alt-ArrowUp": "\x1b[1;3A",
+  "Alt-ArrowDown": "\x1b[1;3B",
+  "Alt-ArrowRight": "\x1b[1;3C",
+  "Alt-ArrowLeft": "\x1b[1;3D",
+  "Alt-Shift-ArrowDown": "\x1b[1;4B",
   Backspace: "\x7f",
   Delete: "\x1b[3~",
   "Ctrl-c": "\x03",
@@ -890,6 +981,9 @@ const browserKeys: Readonly<Record<string, string | undefined>> = {
   End: Key.End,
   Tab: Key.Tab,
   ArrowDown: Key.ArrowDown,
+  ArrowUp: Key.ArrowUp,
+  ArrowRight: Key.ArrowRight,
+  ArrowLeft: Key.ArrowLeft,
   Backspace: Key.Backspace,
   Delete: Key.Delete,
 };
@@ -959,15 +1053,20 @@ function nativeResult(fixture: Fixture, executable?: string) {
 
 async function press(key: string) {
   if (key.startsWith("Alt-") || key.startsWith("Ctrl-")) {
-    const [modifier, character] = key.split("-");
+    const [modifier, ...keys] = key.split("-");
     const special = modifier === "Alt" ? Key.Alt : Key.Control;
-    await browser
-      .action("key")
-      .down(special)
-      .down(browserKeys[character] ?? character)
-      .up(browserKeys[character] ?? character)
-      .up(special)
-      .perform();
+    const character = keys.at(-1)!;
+    const target = browserKeys[character] ?? character;
+    const action = browser.action("key").down(special);
+    const shifted = keys[0] === "Shift";
+    if (shifted) {
+      action.down(Key.Shift);
+    }
+    action.down(target).up(target);
+    if (shifted) {
+      action.up(Key.Shift);
+    }
+    await action.up(special).perform();
   } else {
     await browser.keys(browserKeys[key] ?? key);
   }

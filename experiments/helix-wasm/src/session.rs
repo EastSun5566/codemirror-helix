@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::navigation::{
-    CharacterMotion, JUMP_ALPHABET, RepeatableMotion, jump_selection, jump_words,
+    CharacterMotion, JUMP_ALPHABET, RepeatableMotion, SyntaxSelectionMotion, jump_selection,
+    jump_words,
 };
 
 type Registers = BTreeMap<String, Vec<String>>;
@@ -951,6 +952,10 @@ impl Session {
             self.normalize();
             return action;
         }
+        if let Some(motion) = SyntaxSelectionMotion::from_key(key, self.mode == Mode::Select) {
+            self.apply_motion(RepeatableMotion::SyntaxSelection(motion), 1, &mut action);
+            return action;
+        }
         match key {
             "h" | "l" | "j" | "k" | "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
                 let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
@@ -1079,16 +1084,6 @@ impl Session {
                         }
                     }
                 }
-            }
-            "Alt-o" | "Alt-i" | "Alt-n" | "Alt-p" => {
-                #[cfg(target_os = "wasi")]
-                if let Some(syntax) = &mut self.syntax {
-                    self.selection = syntax.select(self.doc.slice(..), self.selection.clone(), key);
-                    self.normalize();
-                    return action;
-                }
-                action.message =
-                    Some("Syntax selection requires a Helix Tree-sitter grammar".into());
             }
             "y" | "d" | "c" | "Alt-d" | "Alt-c" => {
                 if !key.starts_with("Alt-") {
@@ -1394,13 +1389,13 @@ impl Session {
         for _ in 0..repeats {
             match motion.apply(
                 text,
-                &self.selection,
+                &mut self.selection,
                 extend,
                 #[cfg(target_os = "wasi")]
-                self.syntax.as_ref(),
+                self.syntax.as_mut(),
             ) {
-                Ok(next) if next != self.selection => self.selection = next,
-                Ok(_) => break,
+                Ok(true) => (),
+                Ok(false) => break,
                 Err(message) => {
                     action.message = Some(message.into());
                     break;

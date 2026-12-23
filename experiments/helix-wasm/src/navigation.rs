@@ -22,18 +22,59 @@ pub(crate) enum RepeatableMotion {
         direction: Direction,
         count: usize,
     },
+    SyntaxSelection(SyntaxSelectionMotion),
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "wasi"), allow(dead_code))]
+pub(crate) enum SyntaxSelectionMotion {
+    Expand,
+    Shrink,
+    Sibling(Direction),
+    AllSiblings,
+    AllChildren,
+    ParentBoundary {
+        direction: Direction,
+        movement: Movement,
+    },
+}
+
+impl SyntaxSelectionMotion {
+    pub(crate) fn from_key(key: &str, extend: bool) -> Option<Self> {
+        Some(match key {
+            "Alt-o" | "Alt-ArrowUp" => Self::Expand,
+            "Alt-i" | "Alt-ArrowDown" => Self::Shrink,
+            "Alt-n" | "Alt-ArrowRight" => Self::Sibling(Direction::Forward),
+            "Alt-p" | "Alt-ArrowLeft" => Self::Sibling(Direction::Backward),
+            "Alt-a" => Self::AllSiblings,
+            "Alt-I" | "Alt-Shift-ArrowDown" => Self::AllChildren,
+            "Alt-b" | "Alt-e" => Self::ParentBoundary {
+                direction: if key == "Alt-b" {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                },
+                movement: if extend {
+                    Movement::Extend
+                } else {
+                    Movement::Move
+                },
+            },
+            _ => return None,
+        })
+    }
 }
 
 impl RepeatableMotion {
     pub(crate) fn apply(
         self,
         text: RopeSlice,
-        selection: &Selection,
+        selection: &mut Selection,
         extend: bool,
-        #[cfg(target_os = "wasi")] syntax: Option<&crate::syntax::SyntaxSession>,
-    ) -> Result<Selection, &'static str> {
-        match self {
-            Self::Find(motion, ch) => Ok(motion.search_char(text, selection, ch)),
+        #[cfg(target_os = "wasi")] syntax: Option<&mut crate::syntax::SyntaxSession>,
+    ) -> Result<bool, &'static str> {
+        let next = match self {
+            Self::Find(motion, ch) => motion.search_char(text, selection, ch),
             Self::Paragraph { direction, count } => {
                 // Adapted from helix-term's goto_para_impl (MPL-2.0).
                 let motion = match direction {
@@ -45,10 +86,10 @@ impl RepeatableMotion {
                 } else {
                     Movement::Move
                 };
-                Ok(selection
+                selection
                     .clone()
                     .transform(|range| motion(text, range, count, behavior))
-                    .ensure_invariants(text))
+                    .ensure_invariants(text)
             }
             Self::Syntax {
                 object,
@@ -56,16 +97,30 @@ impl RepeatableMotion {
                 count,
             } => {
                 #[cfg(target_os = "wasi")]
-                if let Some(syntax) = syntax {
-                    return Ok(
-                        syntax.goto_object(text, selection, object, direction, count, extend)
-                    );
+                {
+                    syntax
+                        .ok_or("Syntax-tree is not available in current buffer")?
+                        .goto_object(text, selection, object, direction, count, extend)
                 }
                 #[cfg(not(target_os = "wasi"))]
-                let _ = (object, direction, count);
-                Err("Syntax-tree is not available in current buffer")
+                {
+                    let _ = (object, direction, count);
+                    return Err("Syntax-tree is not available in current buffer");
+                }
             }
-        }
+            Self::SyntaxSelection(motion) => {
+                #[cfg(target_os = "wasi")]
+                if let Some(syntax) = syntax {
+                    return Ok(syntax.select(text, selection, motion));
+                }
+                #[cfg(not(target_os = "wasi"))]
+                let _ = motion;
+                return Err("Syntax selection requires a Helix Tree-sitter grammar");
+            }
+        };
+        let changed = next != *selection;
+        *selection = next;
+        Ok(changed)
     }
 }
 

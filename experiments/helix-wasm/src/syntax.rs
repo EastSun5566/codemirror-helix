@@ -3,11 +3,13 @@ use std::sync::LazyLock;
 use helix_core::{
     ChangeSet, Range, Rope, RopeSlice, Selection, Syntax,
     indent::{self, IndentStyle},
-    movement::{Direction, goto_treesitter_object},
+    movement::{Direction, goto_treesitter_object, move_parent_node_end},
     object,
     syntax::{Loader, config::IndentationHeuristic},
     textobject::{self, TextObject},
 };
+
+use crate::navigation::SyntaxSelectionMotion;
 
 static LOADER: LazyLock<Loader> = LazyLock::new(|| {
     let config = toml::from_str(
@@ -137,27 +139,51 @@ impl SyntaxSession {
     }
 
     // Adapted from helix-term's syntax selection commands (MPL-2.0).
-    pub fn select(&mut self, text: RopeSlice, selection: Selection, key: &str) -> Selection {
-        match key {
-            "Alt-o" => {
+    pub fn select(
+        &mut self,
+        text: RopeSlice,
+        selection: &mut Selection,
+        motion: SyntaxSelectionMotion,
+    ) -> bool {
+        let saved_count = self.selections.len();
+        let next = match motion {
+            SyntaxSelectionMotion::Expand => {
                 let expanded = object::expand_selection(&self.syntax, text, selection.clone());
-                if expanded != selection {
-                    self.selections.push(selection);
+                if expanded != *selection {
+                    self.selections.push(selection.clone());
                 }
                 expanded
             }
-            "Alt-i" => {
+            SyntaxSelectionMotion::Shrink => {
                 if let Some(previous) = self.selections.pop() {
                     if selection.contains(&previous) {
-                        return previous;
+                        *selection = previous.ensure_invariants(text);
+                        return true;
                     }
                     self.selections.clear();
                 }
-                object::shrink_selection(&self.syntax, text, selection)
+                object::shrink_selection(&self.syntax, text, selection.clone())
             }
-            "Alt-n" => object::select_next_sibling(&self.syntax, text, selection),
-            "Alt-p" => object::select_prev_sibling(&self.syntax, text, selection),
-            _ => selection,
+            SyntaxSelectionMotion::Sibling(Direction::Forward) => {
+                object::select_next_sibling(&self.syntax, text, selection.clone())
+            }
+            SyntaxSelectionMotion::Sibling(Direction::Backward) => {
+                object::select_prev_sibling(&self.syntax, text, selection.clone())
+            }
+            SyntaxSelectionMotion::AllSiblings => {
+                object::select_all_siblings(&self.syntax, text, selection.clone())
+            }
+            SyntaxSelectionMotion::AllChildren => {
+                object::select_all_children(&self.syntax, text, selection.clone())
+            }
+            SyntaxSelectionMotion::ParentBoundary {
+                direction,
+                movement,
+            } => move_parent_node_end(&self.syntax, text, selection.clone(), direction, movement),
         }
+        .ensure_invariants(text);
+        let changed = next != *selection || saved_count != self.selections.len();
+        *selection = next;
+        changed
     }
 }
