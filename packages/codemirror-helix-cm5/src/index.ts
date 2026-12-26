@@ -65,12 +65,15 @@ function createPanel(editor: CodeMirror.Editor) {
   message.setAttribute("aria-live", "polite");
   message.setAttribute("aria-atomic", "true");
 
+  const recording = document.createElement("span");
+  recording.className = "cm-helix-recording";
+
   const promptHost = document.createElement("div");
   promptHost.className = "cm-helix-prompt-host";
-  panel.append(mode, message, promptHost);
+  panel.append(mode, message, promptHost, recording);
   wrapper.append(panel);
 
-  function showPrompt(request: HelixPromptRequest) {
+  function showPrompt(request: HelixPromptRequest, selectText: boolean) {
     promptHost.replaceChildren();
     const form = document.createElement("form");
     form.className = "cm-helix-prompt";
@@ -108,7 +111,9 @@ function createPanel(editor: CodeMirror.Editor) {
       close();
     });
     input.focus();
-    input.select();
+    if (selectText) {
+      input.select();
+    }
   }
 
   return {
@@ -118,6 +123,9 @@ function createPanel(editor: CodeMirror.Editor) {
     },
     setMessage(value: string) {
       message.textContent = value;
+    },
+    setRecording(register?: string) {
+      recording.textContent = register === undefined ? "" : `[${register}]`;
     },
     showPrompt,
     destroy() {
@@ -136,6 +144,7 @@ export function helix(
 /** @internal */
 interface Cm5EditorAdapter extends HelixEditorAdapter {
   applyChanges(changes: readonly HelixChange[], origin?: string): void;
+  showRecording(register: string | undefined): void;
 }
 
 /** @internal */
@@ -303,6 +312,7 @@ export function attachHelix(
       )(start, amount, "line", goal);
       return { offset: editor.indexFromPos(position), goalColumn: goal };
     },
+    showRecording: panel.setRecording,
     getHistory: () => editor.getHistory(),
     setHistory: (history) => editor.setHistory(history),
   };
@@ -313,7 +323,7 @@ export function attachHelix(
     globalInit: options.globalInit,
     commands: options.commands,
     externalCommands: options.externalCommands,
-    onPrompt: panel.showPrompt,
+    onPrompt: (request) => panel.showPrompt(request, createEngine === createHelixEngine),
     onStatus(event) {
       if (event.type === "mode") {
         panel.setMode(event.mode);

@@ -390,6 +390,126 @@ const commanding: Fixture[] = [
     { text: viewportText, start: [12, 4], keys, window: margins },
   ]),
 ];
+// `"@p` shows the text that hx stores for the recorded keys.
+const showMacro = ["g", "e", '"', "@", "p"];
+const recording: Fixture[] = [
+  ...[
+    ["Q", "w", "d", "Q", "q"],
+    ["Q", "w", "d", "Q", "2", "q"],
+    ["Q", "w", "d", "Q", "q", "u"],
+    ["Q", "w", "d", "Q", "q", "q", "u", "u", "U"],
+    ["Q", "Q", "q", "l"],
+    ["Q", "l", "Q", "Q", "Q", "q", "l"],
+    ["q", "l"],
+    ['"', "a", "Q", "w", "d", "Q", '"', "a", "q"],
+    ['"', "a", "Q", "l", "Q", "q", "d"],
+    ['"', "a", "Q", "l", '"', "a", "Q", '"', "b", "p", '"', "a", "p"],
+    ['"', "_", "Q", "l", "Q", '"', "_", "q", "d"],
+    // A macro may replay another one, but not itself.
+    ['"', "a", "Q", "l", "Q", '"', "b", "Q", "3", '"', "a", "q", "d", "Q", '"', "b", "q"],
+    ["Q", "l", "q", "d", "Q", "q"],
+    ["Q", "l", "Q", "Q", "q", "d", "Q", "u", "q"],
+    // The count and the register of the macro do not reach its first key.
+    ["Q", "l", "Q", "3", "q", "d"],
+    ["Q", "l", "Q", "3", '"', "@", "q", "d"],
+    ["Q", "l", "Q", '"', "@", "3", "q", "d"],
+    ["y", "3", '"', '"', "p"],
+    ['"', "a", "y", '"', "a", '"', "Escape", "p"],
+    ["Q", "2", "Q", "q", "l", "d"],
+    ["Q", "2", "l", "d", "Q", "2", "q"],
+    ["Q", '"', "a", "Q", "q", "y", '"', "a", "p"],
+    ["Q", "f", "a", "d", "Q", "q"],
+    ["Q", "m", "i", "w", "d", "Q", "w", "q"],
+    ["Q", "g", "e", "Q", "g", "g", "q", "x", "d"],
+    ["Q", "v", "l", "l", "Escape", "d", "Q", "q"],
+    ["v", "Q", "l", "Q", "q", "q", "d"],
+    // Typed text, with the keys that edit it.
+    ["Q", "i", "x", "y", "Escape", "Q", "q"],
+    ["Q", "i", "x", "y", "Escape", "Q", "2", "q", "u"],
+    ["Q", "i", "x", "y", "Escape", "Q", "l", "q", "l", "."],
+    ["Q", "i", "a", "Backspace", "b", "Enter", "c", "Escape", "Q", "q", ...showMacro],
+    ["Q", "A", " ", "<", "-", ">", "é", "Escape", "j", "Q", "q", ...showMacro],
+    ["Q", "A", "(", "x", ")", "Tab", "Escape", "j", "Q", "q", ...showMacro],
+    ["Q", "o", "x", "ArrowLeft", "y", "Ctrl-w", "z", "Escape", "Q", "q", ...showMacro],
+    ["Q", "i", "x", "Delete", "End", "y", "Home", "z", "Escape", "Q", "q", ...showMacro],
+    ["Q", "i", "x", "Q", "Escape", "Q", "q"],
+    ["Q", "c", "x", "Paste:Y", "Escape", "Q", "q", ...showMacro],
+    ["%", "s", "a", "Enter", "Q", "i", "x", "Escape", "Q", "q"],
+    // Prompts.
+    ["Q", "/", "m", "Enter", "d", "Q", "q", ...showMacro],
+    ["Q", "/", "m", "a", "Backspace", "Enter", "Q", "q", "d"],
+    ["Q", "/", "m", "Escape", "l", "Q", "q", "d", ...showMacro],
+    ["Q", "%", "s", "a", "Enter", "d", "Q", "u", "q"],
+    ["Q", "x", "s", "[", "a", "e", "]", "Enter", "c", "o", "Escape", "Q", "j", "q"],
+    ["Q", ...typed("3"), "d", "Q", "g", "g", "q", ...showMacro],
+    ["Q", ...typed("goto 4", "Escape"), "l", "Q", "q", "d"],
+    ["Q", ...typed("goto x"), "l", "Q", "q", "d"],
+    [...typed("3"), "Q", ":", "Enter", "Q", ...showMacro],
+    // The last keys leave a prompt or Insert mode open.
+    ["Q", "/", "m", "Q", "Enter", "Q", "d"],
+    // Registers written by other commands.
+    ["%", "s", "p", "Enter", '"', "@", "y", ";", "q", "l"],
+    ["%", "s", "a", "Enter", '"', "@", "y", ",", "q", "l"],
+    // The clipboard is read before the replay goes on.
+    ["w", " ", "y", "Q", "l", " ", "p", "l", "d", "Q", "q"],
+    ["Q", " ", "y", "l", " ", "P", "Q", "3", "q"],
+    ["Q", "Alt-;", "Ctrl-a", "Alt-C", "Shift-Tab", "PageDown", "Q", ...showMacro],
+  ].map((keys): Fixture => ({ text: lines, start: [1, 1], keys })),
+  // Text in the document may hold a macro as well.
+  ...[
+    "wd",
+    "w<d>",
+    "i<lt>x<minus>y-z<gt><esc>",
+    "i a<space>b<ret>c<esc>",
+    "ix<S-a><esc>",
+    "ix<left>y<C-w>z<esc>",
+    "l<foo>",
+    "l<",
+    "l>",
+    "l<foo>w>",
+    "<C-C-a>",
+    "<X-a>",
+    "<F99>",
+    "<C-->",
+    "i<-><esc>",
+    "/ree<ret>d",
+    "%s[aeiou]<ret>d",
+    ":2<ret>d",
+    "%<A-s>I🙂<esc>",
+  ].map(
+    (text): Fixture => ({
+      text: `${text}\none two three\nfour\n`,
+      start: [1, 1],
+      keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q"],
+    }),
+  ),
+  // The keys after the replay finish a command that the macro leaves open.
+  ...[
+    ["f", "e", "d"],
+    ["2", "l", "d"],
+    ["m", "i", "w", "d"],
+    ["ix", "y", "Escape"],
+    ["/re", "e", "Enter", "d"],
+    [":", "3", "Enter", "d"],
+  ].map(
+    ([macro, ...keys]): Fixture => ({
+      text: `${macro}\none two three\nfour\n`,
+      start: [1, 1],
+      keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q", ...keys],
+    }),
+  ),
+  ...[
+    ["Q", "Ctrl-d", "g", "t", "Q", "q"],
+    ["Q", "z", "t", "Q", "8", "j", "q", "g", "t"],
+  ].map(
+    (keys): Fixture => ({
+      text: viewportText,
+      start: [12, 4],
+      keys,
+      window: scrolled,
+    }),
+  ),
+];
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -447,6 +567,7 @@ const cases: Fixture[] = [
   ...spacing,
   ...jumping,
   ...commanding,
+  ...recording,
   { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
@@ -1789,6 +1910,28 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     expect(scrolled).toBe(0);
   });
 
+  it("shows the register of a macro while it is recorded", async () => {
+    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    for (const name of ["cm5", "cm6"] as const) {
+      await browser.execute((name) => window.helixWasmPoc[name].focus(), name);
+      const shown = () =>
+        browser.execute(
+          (name) => document.querySelector(`#${name}`)!.textContent!.includes("[a]"),
+          name,
+        );
+      for (const key of ['"', "a", "Q", "l"]) {
+        await press(key);
+      }
+      expect(await shown()).toBe(true);
+      await press("Q");
+      // The message names the register as well, until the next one.
+      for (const key of ["l", ":", "Escape", '"', "b", "q"]) {
+        await press(key);
+      }
+      expect(await shown()).toBe(false);
+    }
+  });
+
   it("runs the host commands of both editors and reports missing ones", async () => {
     await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
     for (const name of ["cm5", "cm6"] as const) {
@@ -1825,7 +1968,9 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
             ? "jump "
             : commanding.includes(fixture)
               ? "command "
-              : "";
+              : recording.includes(fixture)
+                ? "macro "
+                : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");

@@ -1,5 +1,6 @@
 import type {
   HelixChange,
+  HelixCommandDefinition,
   HelixEditorAdapter,
   HelixEngine,
   HelixEngineOptions,
@@ -10,6 +11,7 @@ import type {
   HelixSelection,
   HelixSnapshot,
 } from "./types.js";
+import { previousGraphemeBreak } from "./text.js";
 import { browserWasi } from "./wasm-wasi.js";
 
 declare const runtimeBrand: unique symbol;
@@ -101,7 +103,13 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
   /** Put the row starting at `top` and the column `left` at the edges of the view. */
   scrollWindow?(target: { top?: number; left?: number }): void;
   /** `run` returns whether Helix itself defines the command. */
-  openCommandPanel?(run: HelixCommandLine): void;
+  openCommandPanel?(run: HelixCommandLine, text?: string): void;
+  /** Run the text typed after `:` in a macro as if the command panel submitted it. */
+  submitCommand?(run: HelixCommandLine, text: string): void;
+  /** Replay a macro once the editor shows the result of the current key. */
+  afterKey?(run: () => void): void;
+  /** Show which register records a macro. */
+  showRecording?(register: string | undefined): void;
   /** Find a command that `externalCommands` does not define. */
   getExternalCommand?(name: string): HelixExternalCommand | undefined;
   applyTransaction?(
@@ -117,8 +125,15 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
 
 type PromptPhase = "update" | "submit" | "cancel";
 
-/** Runs the text typed after `:`, or previews it with "update". */
-export type HelixCommandLine = (phase: PromptPhase, text: string) => boolean;
+/**
+ * Runs the text after `:`, or previews it with "update". Pass `typed` if the user typed
+ * something else, such as nothing to repeat the last command.
+ */
+export type HelixCommandLine = (
+  phase: PromptPhase,
+  text: string,
+  typed?: string,
+) => boolean;
 
 export interface WasmHelixEngine extends HelixEngine {
   /** `typed` marks changes that the user entered, which `.` repeats. */
@@ -152,13 +167,30 @@ type HostEffect =
         | "remove-selections"
         | "global-search";
     }
-  | { type: "command"; name: HelixHostCommand; count: number; args: string[] };
+  | { type: "command"; name: HelixHostCommand; count: number; args: string[] }
+  | { type: "replay"; register: string; keys: string[]; count: number };
+
+/** A macro that is being replayed. */
+interface Macro {
+  register: string;
+  keys: readonly string[];
+  next: number;
+  repeats: number;
+}
+
+/** A prompt that a macro types into, which the user only sees if the macro leaves it open. */
+interface MacroPrompt {
+  prompt: HelixPromptRequest;
+  text: string;
+  open(text: string): void;
+}
 
 interface Reply {
   mode: HelixMode;
   selection: Selections;
   cursor?: number;
   awaitingKey: "goto" | "view" | "space" | "window" | "jump" | "target" | null;
+  recording?: string | null;
   action: {
     handled: boolean;
     changes: HelixChange[];
@@ -283,6 +315,14 @@ export function createWasmEngine(
   let pendingClipboard = 0;
   let awaitingKey: Reply["awaitingKey"] = null;
   let removeJumpLabels: (() => void) | undefined;
+  let recording: string | undefined;
+  /** The innermost macro is last. */
+  let macros: Macro[] = [];
+  let macroPrompt: MacroPrompt | undefined;
+  /** The clipboard request that the macros wait for. */
+  let macroClipboard: number | undefined;
+  let replaying = false;
+  let runningCustom = false;
   let lastSelection: Selections;
   const getSelection = (): Selections => ({
     selections: adapter.getSelections(),
@@ -349,6 +389,8 @@ export function createWasmEngine(
           viewport: measureViewport(),
           window: adapter.getWindow?.(everyRow),
         }),
+        replayed: replaying,
+        unrecorded: runningCustom,
       },
     }) as Reply;
     awaitingKey = reply.awaitingKey;
@@ -386,6 +428,8 @@ export function createWasmEngine(
   }
 
   function recover(error: unknown) {
+    stopMacros();
+    setRecording(undefined);
     try {
       const registers = state().registers;
       const previous = id;
@@ -431,6 +475,7 @@ export function createWasmEngine(
       });
     }
     lastSelection = getSelection();
+    setRecording(reply.recording ?? undefined);
     if (modeChanged) {
       options.onStatus?.({ type: "mode", mode });
     }
@@ -478,7 +523,106 @@ export function createWasmEngine(
     }
   }
 
+  function setRecording(register: string | undefined) {
+    if (recording !== register) {
+      recording = register;
+      adapter.showRecording?.(register);
+    }
+  }
+
+  function stopMacros() {
+    macros = [];
+    macroPrompt = undefined;
+    macroClipboard = undefined;
+  }
+
+  // As in hx, a macro replays inside the key that started it, before any later key.
+  function runMacros() {
+    if (replaying) {
+      return;
+    }
+    replaying = true;
+    try {
+      let macro = macros.at(-1);
+      while (macro && macroClipboard === undefined) {
+        if (macro.next === macro.keys.length) {
+          macro.next = 0;
+          macro.repeats -= 1;
+        }
+        if (macro.repeats > 0 && macro.keys.length) {
+          const key = macro.keys[macro.next];
+          macro.next += 1;
+          if (macroPrompt) {
+            typeInPrompt(macroPrompt, key);
+          } else {
+            handleKey(key);
+          }
+        } else {
+          macros.pop();
+        }
+        macro = macros.at(-1);
+      }
+    } finally {
+      replaying = false;
+    }
+    if (!macros.length && macroPrompt) {
+      const { open, text } = macroPrompt;
+      macroPrompt = undefined;
+      open(text);
+    }
+  }
+
+  function typeInPrompt(current: MacroPrompt, key: string) {
+    const { prompt, text } = current;
+    if (key === "Enter") {
+      macroPrompt = undefined;
+      prompt.onSubmit(text);
+    } else if (key === "Escape" || key === "Ctrl-c") {
+      macroPrompt = undefined;
+      prompt.onCancel();
+    } else {
+      const character = key === "Space" ? " " : key;
+      if (["Backspace", "Shift-Backspace", "Ctrl-h"].includes(key)) {
+        current.text = text.slice(0, previousGraphemeBreak(text, text.length));
+      } else if (key === "Ctrl-u") {
+        current.text = "";
+      } else if (Array.from(character).length === 1) {
+        current.text += character;
+      } else {
+        return;
+      }
+      prompt.onInput(current.text);
+    }
+  }
+
+  function openPrompt(
+    prompt: HelixPromptRequest,
+    open = (text: string) => options.onPrompt?.({ ...prompt, initialValue: text }),
+  ) {
+    if (replaying) {
+      macroPrompt = { prompt, text: "", open };
+    } else {
+      open("");
+    }
+  }
+
   function handleEffect(effect: HostEffect) {
+    if (effect.type === "replay") {
+      const { register, keys, count } = effect;
+      if (macros.some((macro) => macro.register === register)) {
+        report(
+          `Cannot replay from register [${register}] because already replaying from same register`,
+        );
+        return;
+      }
+      macros.push({ register, keys, next: 0, repeats: count });
+      if (adapter.afterKey && !replaying) {
+        adapter.afterKey(runMacros);
+      } else {
+        runMacros();
+      }
+      return;
+    }
     if (effect.type === "command") {
       const handler = hostCommand(effect.name);
       if (handler) {
@@ -515,7 +659,7 @@ export function createWasmEngine(
         sendPrompt("cancel", "");
         return;
       }
-      options.onPrompt?.({
+      openPrompt({
         kind:
           effect.kind in kinds
             ? kinds[effect.kind as keyof typeof kinds]
@@ -533,23 +677,41 @@ export function createWasmEngine(
       return;
     }
     const generation = ++pendingClipboard;
+    if (macros.length) {
+      macroClipboard = generation;
+    }
     void adapter
       .readClipboard()
       .then((text) => {
+        const resume = macroClipboard === generation;
         if (destroyed || suspended || generation !== pendingClipboard) {
+          if (resume) {
+            stopMacros();
+          }
           report("Clipboard edit discarded because the editor changed");
           return;
         }
+        if (resume) {
+          macroClipboard = undefined;
+        }
         apply(request({ type: "clipboard", token: effect.token, text }));
+        if (resume) {
+          runMacros();
+        }
       })
-      .catch(report);
+      .catch((error: unknown) => {
+        if (macroClipboard === generation) {
+          stopMacros();
+        }
+        report(error);
+      });
   }
 
-  function commandLine(phase: PromptPhase, text: string) {
+  function commandLine(phase: PromptPhase, text: string, typed = text) {
     if (destroyed || suspended) {
       return false;
     }
-    const reply = request({ type: "commandLine", phase, text });
+    const reply = request({ type: "commandLine", phase, text, typed });
     if (!reply.action.handled) {
       return false;
     }
@@ -610,9 +772,33 @@ export function createWasmEngine(
     }
   }
 
+  function runCustom(command: HelixCommandDefinition) {
+    // A macro stores the key of the command, not the keys that it sends.
+    const previous = runningCustom;
+    runningCustom = true;
+    try {
+      return (
+        command.run({
+          adapter,
+          engine,
+          mode,
+          count: 1,
+          register: options.config?.["editor.default-yank-register"] ?? '"',
+        }) !== false
+      );
+    } finally {
+      runningCustom = previous;
+    }
+  }
+
   function handleKey(key: string) {
     if (destroyed || suspended) {
       return false;
+    }
+    if (!replaying && !/(^|-)(Shift|Control|Alt|Meta)$/u.test(key)) {
+      // A key from the user interrupts a macro that waits for the clipboard.
+      runMacros();
+      stopMacros();
     }
     try {
       syncSelection();
@@ -625,26 +811,13 @@ export function createWasmEngine(
               ? command.keys === key
               : command.keys.includes(key)),
         );
-      if (
-        command &&
-        command.run({
-          adapter,
-          engine,
-          mode,
-          count: 1,
-          register: options.config?.["editor.default-yank-register"] ?? '"',
-        }) !== false
-      ) {
+      if (command && runCustom(command)) {
+        request({ type: "record", key });
         return true;
       }
       if (!awaitingKey && key === ":" && mode !== "insert") {
         // The host opens the prompt, but the key still ends a count or register.
-        if (adapter.openCommandPanel) {
-          request({ type: "key", key });
-          adapter.openCommandPanel(commandLine);
-          return true;
-        }
-        if (options.onPrompt && options.externalCommands) {
+        if (adapter.openCommandPanel || (options.onPrompt && options.externalCommands)) {
           request({ type: "key", key });
           let typed = "";
           const prompt: HelixPromptRequest = {
@@ -657,12 +830,18 @@ export function createWasmEngine(
             },
             onCancel: () => void commandLine("cancel", typed),
             onSubmit(command) {
-              if (!commandLine("submit", command) && !engine.runCommand(command)) {
+              if (adapter.submitCommand) {
+                adapter.submitCommand(commandLine, command);
+              } else if (!commandLine("submit", command) && !engine.runCommand(command)) {
                 report("Unknown command");
               }
             },
           };
-          options.onPrompt(prompt);
+          openPrompt(
+            prompt,
+            adapter.openCommandPanel &&
+              ((text) => adapter.openCommandPanel?.(commandLine, text)),
+          );
           return true;
         }
       }
@@ -711,6 +890,7 @@ export function createWasmEngine(
     if (destroyed || suspended) {
       return;
     }
+    stopMacros();
     try {
       syncSelection();
       pendingClipboard += 1;
@@ -756,6 +936,7 @@ export function createWasmEngine(
     destroy() {
       if (!destroyed) {
         destroyed = true;
+        stopMacros();
         clearJumpLabels();
         send({ op: "close", id });
       }

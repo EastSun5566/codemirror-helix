@@ -166,10 +166,42 @@ export class CommandPanel implements Panel {
     this.showInput(input, label);
   }
 
-  showCommandInput(run?: HelixCommandLine) {
+  showCommandInput(run?: HelixCommandLine, text = "") {
     const input = this.commandInput(run);
+    input.value = text;
 
     this.showInput(input, ":");
+  }
+
+  /** Run a command line that a macro typed, without opening the input. */
+  submitCommand(run: HelixCommandLine, text: string) {
+    this.clearMessage();
+    const value = this.recallCommand(text);
+    if (!run("submit", value)) {
+      this.showMessage(this.runCommand(value));
+    }
+  }
+
+  /** Store the command, or find the last one if nothing was typed. */
+  private recallCommand(value: string) {
+    if (value) {
+      this.view.dispatch({ effects: yankEffect.of([":", [value]]) });
+      return value;
+    }
+    return readSyncRegister(this.view.state, ":")?.at(0)?.toString() ?? "";
+  }
+
+  private runCommand(value: string): CommandPanelMessage | void {
+    const [cmd, ...args] = value.trimEnd().split(/ +/);
+    if (!cmd) {
+      return;
+    }
+    const command = this.view.state
+      .facet(this.commandFacet)
+      .find((command) => command.name === cmd || command.aliases?.includes(cmd));
+    return command
+      ? command.handler(this.view, args)
+      : { message: `no such command: '${cmd}'`, error: true };
   }
 
   showWasmPrompt(request: import("codemirror-helix-core").HelixPromptRequest) {
@@ -373,46 +405,26 @@ export class CommandPanel implements Panel {
         e.stopPropagation();
         e.preventDefault();
       },
-      onClose: (commit, value) => {
-        if (commit && value) {
-          view.dispatch({
-            effects: yankEffect.of([":", [value]]),
-          });
-        } else if (commit) {
-          value = readSyncRegister(view.state, ":")?.at(0)?.toString() ?? "";
-        }
+      onClose: (commit, typed) => {
+        const value = commit ? this.recallCommand(typed) : typed;
 
         if (run) {
           this.clearMessage();
-          if (run(commit ? "submit" : "cancel", value)) {
+          if (run(commit ? "submit" : "cancel", value, typed)) {
             this.closeInput(!this.message, false);
             return;
           }
         }
 
-        const [cmd, ...args] = value.trimEnd().split(/ +/);
-
-        if (commit && cmd) {
-          const commands = view.state.facet(this.commandFacet);
-
-          const command = commands.find(
-            (command) =>
-              command.name === cmd || command.aliases?.some((alias) => alias === cmd),
-          );
-
-          const result = command
-            ? command.handler(view, args)
-            : {
-                message: `no such command: '${cmd}'`,
-                error: true,
-              };
+        if (commit) {
+          const result = this.runCommand(value);
 
           if (result) {
             this.showMessageAndCloseInput(result);
 
             return;
           }
-        } else if (!run && !commit && isNumber(cmd)) {
+        } else if (!run && isNumber(value.trimEnd().split(/ +/)[0])) {
           view.dispatch({
             selection: initialSelection,
           });
@@ -703,6 +715,9 @@ export function statusPanel(view: EditorView) {
   const register = $el("span");
   dom.append(register);
 
+  const recording = $el("span");
+  dom.append(recording);
+
   const pos = $el("span");
 
   dom.append(pos);
@@ -721,6 +736,9 @@ export function statusPanel(view: EditorView) {
       mode.textContent = modeStr;
 
       register.textContent = activeRegister ? `reg=${activeRegister}` : "";
+    },
+    setRecording(name?: string) {
+      recording.textContent = name === undefined ? "" : `[${name}]`;
     },
     setLineCol,
   };

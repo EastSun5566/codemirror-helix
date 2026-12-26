@@ -35,6 +35,8 @@ import {
   externalCommands,
   helixPresentation,
   openHelixCommandPanel,
+  showHelixRecording,
+  submitHelixCommand,
   openHelixPrompt,
   showHelixMessage,
   type CommandPanelMessage,
@@ -327,7 +329,9 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               redo: () => this.engine?.handleKey("U") ?? false,
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
-              openCommandPanel: (run) => openHelixCommandPanel(view, run),
+              openCommandPanel: (run, text) => openHelixCommandPanel(view, run, text),
+              submitCommand: (run, text) => submitHelixCommand(view, run, text),
+              showRecording: (register) => showHelixRecording(view, register),
               getExternalCommand(name) {
                 const defined: object = view.state.facet(externalCommands);
                 const handler: unknown = Object.hasOwn(defined, name)

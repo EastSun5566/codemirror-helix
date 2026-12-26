@@ -382,7 +382,7 @@ test("clipboard preserves count and discards replies after edit or destroy", asy
       }),
   );
   const paste = (count) => {
-    for (const key of [count, '"', "+", "p"]) {
+    for (const key of ['"', "+", count, "p"]) {
       app.engine.handleKey(key);
     }
   };
@@ -655,4 +655,57 @@ test("the command line previews lines, restores them and reports errors", () => 
   app.replace(0, 0, "zero\n");
   prompt.onCancel();
   assert.deepEqual(selected(), [{ anchor: 9, head: 10 }]);
+});
+
+test("macros record prompts and typed text, and report their state", async () => {
+  const prompts = [];
+  const messages = [];
+  const recordings = [];
+  const app = session(
+    "one two three two\n",
+    async () => "l<bad>",
+    {
+      onPrompt: (request) => prompts.push(request),
+      onStatus: (event) => event.type === "message" && messages.push(event.message),
+      commands: [{ keys: "Ctrl-y", run: ({ engine }) => void engine.handleKey("l") }],
+    },
+    { showRecording: (register) => recordings.push(register) },
+  );
+  const press = (...keys) => keys.forEach((key) => app.engine.handleKey(key));
+  const macro = () => app.engine.snapshot().registers["@"];
+  press("Q", "/");
+  prompts[0].onInput("tw");
+  prompts[0].onInput("two");
+  prompts[0].onSubmit("two");
+  press("i");
+  app.replace(4, 4, "x", true);
+  press("Escape", "Q");
+  assert.deepEqual(messages, ["Recording to register [@]", "Recorded to register [@]"]);
+  assert.deepEqual(recordings, ["@", undefined]);
+  assert.deepEqual(macro(), ["/two<ret>ix<esc>"]);
+  press("q");
+  assert.equal(prompts.length, 1);
+  assert.equal(app.doc, "one xtwo three xtwo\n");
+  assert.equal(app.engine.getMode(), "normal");
+
+  // A command of the host is stored as its key.
+  press("Q", "Ctrl-y", "Q");
+  assert.deepEqual(macro(), ["<C-y>"]);
+
+  // A prompt that the macro leaves open goes to the user.
+  press("Q", "/");
+  prompts.at(-1).onInput("on");
+  press("Q");
+  assert.deepEqual(macro(), ["/on"]);
+  press("q");
+  assert.equal(prompts.at(-1).initialValue, "on");
+  prompts.at(-1).onCancel();
+
+  press('"', "a", "q");
+  press('"', "+", "q");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(messages.slice(-2), [
+    "Register [a] empty",
+    "Invalid macro: Invalid key code 'bad'",
+  ]);
 });

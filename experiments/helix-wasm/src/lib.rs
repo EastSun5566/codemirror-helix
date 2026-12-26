@@ -1,4 +1,5 @@
 mod jumps;
+mod macros;
 mod navigation;
 mod selection;
 mod session;

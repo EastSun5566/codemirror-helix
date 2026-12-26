@@ -72,8 +72,14 @@
   white-space: nowrap;
 }
 
-.cm-helix-prompt-host:empty {
+.cm-helix-prompt-host:empty,
+.cm-helix-recording:empty {
   display: none;
+}
+
+.cm-helix-recording {
+  color: var(--helix-panel-accent);
+  font-weight: 700;
 }
 
 .cm-helix-prompt {

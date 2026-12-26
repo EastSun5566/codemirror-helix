@@ -1762,7 +1762,7 @@ const expectingInputHandler = EditorView.inputHandler.from(
 const modeUpdateListener = EditorView.updateListener.of((viewUpdate) => {
   const { state, startState } = viewUpdate;
 
-  const panel = getPanel(viewUpdate.view, statusPanel) as ReturnType<typeof statusPanel>;
+  const panel = getStatusPanel(viewUpdate.view);
 
   const mode = state.field(modeField);
   // if helix was no enabled before (when using compartments) this could throw
@@ -2128,8 +2128,26 @@ export function showHelixMessage(view: EditorView, message: CommandPanelMessage)
 }
 
 /** @internal */
-export function openHelixCommandPanel(view: EditorView, run: HelixCommandLine) {
-  getCommandPanel(view).showCommandInput(run);
+export function openHelixCommandPanel(
+  view: EditorView,
+  run: HelixCommandLine,
+  text?: string,
+) {
+  getCommandPanel(view).showCommandInput(run, text);
+}
+
+/** @internal */
+export function submitHelixCommand(
+  view: EditorView,
+  run: HelixCommandLine,
+  text: string,
+) {
+  getCommandPanel(view).submitCommand(run, text);
+}
+
+/** @internal */
+export function showHelixRecording(view: EditorView, register: string | undefined) {
+  getStatusPanel(view).setRecording(register);
 }
 
 /** @internal */
@@ -2472,6 +2490,10 @@ function helixExtensions(options: Options, wasm: boolean): Extension {
 
 function commandPanel(view: EditorView) {
   return new CommandPanel(view, commands, (mode) => startSearch(view, mode));
+}
+
+function getStatusPanel(view: EditorView) {
+  return getPanel(view, statusPanel) as ReturnType<typeof statusPanel>;
 }
 
 function getCommandPanel(view: EditorView) {

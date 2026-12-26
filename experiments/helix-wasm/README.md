@@ -35,6 +35,11 @@ pasted text, and `3.` is one step to undo.
 the saved ones. It covers one editor and keeps 30 entries.
 `:5`, `:g 5` and `:goto 5` go to a line, and preview it while you type. `Escape` returns to
 the previous selection, and `Ctrl-o` does so after `Enter`.
+`Q` records a macro in register `@`, or in the one selected with `"`, until the next `Q`,
+and `q` replays it. As in hx, the register holds the keys as text, such as `wd` or
+`ihi<esc>`, so `"@p` pastes them and yanked text can be replayed. Keys typed in prompts and
+in Insert mode are included, and pasted text is not. `[@]` in the status line shows that a
+macro is being recorded.
 `Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
 `C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
 `Space f`, `gd`, `gn` or `Ctrl-w v`, call the

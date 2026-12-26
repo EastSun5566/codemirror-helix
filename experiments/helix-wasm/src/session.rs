@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::jumps::JumpList;
+use crate::macros::{parse_macro, write_key};
 use crate::navigation::{
     CharacterMotion, JUMP_ALPHABET, RepeatableMotion, SyntaxSelectionMotion, jump_selection,
     jump_words,
@@ -105,6 +106,12 @@ pub struct Input {
     request: Request,
     viewport: Option<Viewport>,
     window: Option<Window>,
+    /// The key comes from a macro, so the browser does not type it.
+    #[serde(default)]
+    replayed: bool,
+    /// The key comes from a command of the host, which a macro stores instead.
+    #[serde(default)]
+    unrecorded: bool,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +150,12 @@ enum Request {
     CommandLine {
         phase: PromptPhase,
         text: String,
+        /// What a macro records.
+        typed: String,
+    },
+    /// Add a key to the macro that the host handled itself.
+    Record {
+        key: String,
     },
     Clipboard {
         token: u32,
@@ -170,6 +183,11 @@ enum Effect {
         name: &'static str,
         count: usize,
         args: Vec<String>,
+    },
+    Replay {
+        register: String,
+        keys: Vec<String>,
+        count: usize,
     },
 }
 
@@ -341,6 +359,13 @@ enum PasteAt {
 enum ClipboardEdit {
     Paste { at: PasteAt, mode: Mode },
     Replace,
+    Replay,
+}
+
+/// The macro that the user records, as the keys that hx would store.
+struct Recording {
+    register: String,
+    keys: Vec<String>,
 }
 
 struct PendingClipboard {
@@ -368,6 +393,9 @@ pub struct Session {
     pending_prompt: Option<PendingPrompt>,
     /// The selection from before `:goto` started to preview a line.
     goto_origin: Option<Selection>,
+    recording: Option<Recording>,
+    /// The text in the prompt so far, which the host edits.
+    prompt_text: String,
     pending_key: Option<PendingKey>,
     last_motion: Option<RepeatableMotion>,
     last_search_register: String,
@@ -421,6 +449,8 @@ impl Session {
             pending_clipboard: None,
             pending_prompt: None,
             goto_origin: None,
+            recording: None,
+            prompt_text: String::new(),
             pending_key: None,
             last_motion: None,
             last_search_register: "/".into(),
@@ -468,6 +498,8 @@ impl Session {
     pub fn receive(&mut self, input: Input) -> Result<Value, &'static str> {
         self.format = text_format(input.viewport);
         self.frame = input.window.and_then(|window| self.open_frame(window));
+        let replayed = input.replayed;
+        let recorded = !replayed && !input.unrecorded;
         let mut action = match input.request {
             Request::State => {
                 return Ok(json!({"mode": self.mode, "registers": self.registers,
@@ -535,11 +567,23 @@ impl Session {
                 }
                 Action::default()
             }
-            Request::Key { key } => self.key(&key),
+            Request::Key { key } => self.press(&key, replayed, recorded),
+            Request::Record { key } => {
+                if recorded {
+                    self.record_key(&key);
+                }
+                Action::default()
+            }
             Request::Paste { text } => self.paste_text(text),
             Request::Reveal => Action::default(),
-            Request::Prompt { phase, text } => self.prompt(phase, text),
-            Request::CommandLine { phase, text } => self.command_line(phase, &text),
+            Request::Prompt { phase, text } => {
+                self.record_prompt(&phase, &text, recorded);
+                self.prompt(phase, text)
+            }
+            Request::CommandLine { phase, text, typed } => {
+                self.record_prompt(&phase, &typed, recorded);
+                self.command_line(phase, &text)
+            }
             Request::Clipboard { token, text } => {
                 let pending = self
                     .pending_clipboard
@@ -560,6 +604,9 @@ impl Session {
                         self.paste(&values, at, pending.count, mode)
                     }
                     ClipboardEdit::Replace => self.replace_from_register(&values, pending.count),
+                    ClipboardEdit::Replay => {
+                        self.replay_macro(pending.register, &values, pending.count)
+                    }
                 }
             }
         };
@@ -568,6 +615,7 @@ impl Session {
             "mode": self.mode,
             "selection": self.encode_selection(),
             "cursor": self.doc.char_to_utf16_cu(self.primary_cursor()),
+            "recording": self.recording.as_ref().map(|recording| &recording.register),
             "awaitingKey": match self.pending_key {
                 Some(PendingKey::Goto) => Some("goto"),
                 Some(PendingKey::View { .. }) => Some("view"),
@@ -863,12 +911,30 @@ impl Session {
             return;
         };
         let events = &mut self.last_insert.events;
+        let mut unrecorded = Vec::new();
+        let keys = match &mut self.recording {
+            Some(recording) => &mut recording.keys,
+            None => &mut unrecorded,
+        };
         let mut before = cursor - from;
         let after = to - cursor;
-        while before > 0 && matches!(events.last(), Some(InsertEvent::Typed(_))) {
+        while before > 0
+            && let Some(InsertEvent::Typed(ch)) = events.last()
+        {
+            if keys.last() == write_key(&ch.to_string()).as_ref() {
+                keys.pop();
+            }
             events.pop();
             before -= 1;
         }
+        keys.extend(std::iter::repeat_n("<backspace>".into(), before));
+        keys.extend(std::iter::repeat_n("<del>".into(), after));
+        keys.extend(
+            insert
+                .iter()
+                .flat_map(|text| text.chars())
+                .filter_map(|ch| write_key(&ch.to_string())),
+        );
         if before + after > 0 {
             events.push(InsertEvent::Delete { before, after });
         }
@@ -881,7 +947,7 @@ impl Session {
     }
 
     // Adapted from helix-term::commands::insert::insert_char (MPL-2.0).
-    fn insert_char(&mut self, ch: char) {
+    fn insert_char(&mut self, ch: char) -> Vec<Edit> {
         let transaction = self
             .auto_pairs
             .as_ref()
@@ -890,7 +956,111 @@ impl Session {
                 let cursors = self.selection.clone().cursors(self.doc.slice(..));
                 Transaction::insert(&self.doc, &cursors, ch.to_string().into())
             });
-        self.edit(transaction);
+        self.edit(transaction)
+    }
+
+    fn press(&mut self, key: &str, replayed: bool, recorded: bool) -> Action {
+        self.prompt_text.clear();
+        let inserting = self.mode == Mode::Insert;
+        if !inserting && recorded {
+            self.record_key(key);
+        }
+        let mut action = self.key(key);
+        if inserting && replayed && !action.handled {
+            // There is no browser input that would type the character.
+            if let Some(ch) = key_character(key) {
+                action.handled = true;
+                action.changes = self.insert_char(ch);
+                self.last_insert.events.push(InsertEvent::Typed(ch));
+            }
+        } else if inserting && recorded && action.handled {
+            self.record_key(key);
+        }
+        action
+    }
+
+    fn record_key(&mut self, key: &str) {
+        if let Some(recording) = &mut self.recording {
+            recording.keys.extend(write_key(key));
+        }
+    }
+
+    /// Records how the text in the prompt changed as keys typed at its end.
+    fn record_prompt(&mut self, phase: &PromptPhase, text: &str, recorded: bool) {
+        let end = match phase {
+            PromptPhase::Update => None,
+            PromptPhase::Submit => Some("Enter"),
+            PromptPhase::Cancel => Some("Escape"),
+        };
+        let previous = std::mem::take(&mut self.prompt_text);
+        if recorded && !matches!(phase, PromptPhase::Cancel) {
+            let kept = previous
+                .chars()
+                .zip(text.chars())
+                .take_while(|(before, after)| before == after)
+                .count();
+            for _ in previous.chars().skip(kept) {
+                self.record_key("Backspace");
+            }
+            for ch in text.chars().skip(kept) {
+                self.record_key(&ch.to_string());
+            }
+        }
+        match end {
+            Some(key) if recorded => self.record_key(key),
+            Some(_) => (),
+            None => self.prompt_text = text.into(),
+        }
+    }
+
+    // Adapted from helix-term::commands::record_macro (MPL-2.0).
+    fn record_macro(&mut self, register: Option<String>, action: &mut Action) {
+        let Some(Recording { register, mut keys }) = self.recording.take() else {
+            let register = register.unwrap_or_else(|| "@".into());
+            action.message = Some(format!("Recording to register [{register}]"));
+            self.recording = Some(Recording {
+                register,
+                keys: Vec::new(),
+            });
+            return;
+        };
+        // The key that ends the recording.
+        keys.pop();
+        action.message = Some(format!("Recorded to register [{register}]"));
+        let text = keys.concat();
+        match register.as_str() {
+            "_" => return,
+            "#" | "." | "%" => {
+                action.message = Some(format!("Register {register} does not support writing"));
+                return;
+            }
+            "+" | "*" => action.effect = Some(Effect::WriteClipboard { text: text.clone() }),
+            _ => (),
+        }
+        self.registers.insert(register, vec![text]);
+        action.registers_changed = true;
+    }
+
+    // Adapted from helix-term::commands::replay_macro (MPL-2.0).
+    fn replay_macro(&mut self, register: String, values: &[String], count: usize) -> Action {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        match values {
+            [text] => match parse_macro(text) {
+                Ok(keys) => {
+                    action.effect = Some(Effect::Replay {
+                        register,
+                        keys,
+                        count,
+                    });
+                }
+                Err(error) => action.message = Some(format!("Invalid macro: {error}")),
+            },
+            _ => action.message = Some(format!("Register [{register}] empty")),
+        }
+        action
     }
 
     // Adapted from the repeat operator in helix-term::ui::editor (MPL-2.0). The first
@@ -1430,6 +1600,9 @@ impl Session {
         }
         if key == "\"" {
             self.awaiting_register = true;
+            // hx runs this as a command of its own, which uses up a count before it.
+            self.count = None;
+            self.register = None;
             return action;
         }
         let count_prefix = self.count.take();
@@ -1518,6 +1691,15 @@ impl Session {
                     self.normalize();
                     self.center_hidden_cursor();
                 }
+            }
+            "Q" => self.record_macro(explicit_register, &mut action),
+            "q" => {
+                let register = explicit_register.unwrap_or_else(|| "@".into());
+                if matches!(register.as_str(), "+" | "*") {
+                    return self.read_clipboard(register, ClipboardEdit::Replay, count);
+                }
+                let values = self.registers.get(&register).cloned().unwrap_or_default();
+                return self.replay_macro(register, &values, count);
             }
             "Home" => self.goto_key("h", None),
             "End" => self.goto_key("l", None),

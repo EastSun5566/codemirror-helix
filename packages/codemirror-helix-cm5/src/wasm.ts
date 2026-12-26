@@ -105,6 +105,8 @@ export function helix(
           tabWidth: editor.getOption("tabSize") ?? 4,
           wrap: editor.getOption("lineWrapping") ?? false,
         }),
+        // CodeMirror runs a key handler as one operation, which delays scrolling.
+        afterKey: (run) => queueMicrotask(run),
         getWindow(everyRow) {
           const scroller = editor.getScrollerElement();
           const rect = scroller.getBoundingClientRect();
