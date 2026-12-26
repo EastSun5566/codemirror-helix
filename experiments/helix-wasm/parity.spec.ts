@@ -51,7 +51,120 @@ const viewportText = Array.from(
 ).join("");
 const windowed = { rows: 8, scrolloff: 0 };
 const scrolled = { ...windowed, scrollAtCursorLine: true };
+const columns = "zero ab\nx\nnext ab\nlast ab\n";
+const multiLines = "alpha\nbravo\ncharl\ndelta\nechoo\nfoxtt\n";
+const adjacent = ["%", "s", "x", "|", "y", "|", "z", "Enter"];
+const table = "a = 1\nlong = 22\nmid = 3 = 4\n";
+const equals = ["%", "s", "=", "Enter"];
+const eachField = ["%", "s", "\\", "S", "+", "Enter"];
+const eachWord = ["%", "s", "\\", "w", "+", "Enter"];
+const numbers = "7 -1 0x0f\n1_000 é 99\n";
+const branches = ["r", "a", "l", "r", "b", "u", "l", "l", "r", "c"];
 const cases: Fixture[] = [
+  { text: "cat scat cat.\n", start: [1, 1], keys: ["e", "*", "n"], register: "/" },
+  { text: "cat scat cat.\n", start: [1, 1], keys: ["e", "Alt-*", "n"], register: "/" },
+  { text: "a.b axb a.b\n", start: [1, 1], keys: ["v", "l", "l", "*", "v", "n"] },
+  { text: "in fin in\n", start: [1, 5], keys: ["v", "l", "*", "v", "n"], register: "/" },
+  {
+    text: "one two one\n",
+    start: [1, 1],
+    keys: ["%", "s", "o", "n", "e", "Enter", "*"],
+    register: "/",
+  },
+  { text: "🙂 你好 你\n", start: [1, 3], keys: ["*", ",", "n"], register: "/" },
+  {
+    text: words,
+    start: [1, 1],
+    keys: ["e", '"', "a", "*", "g", "h", "n"],
+    register: "a",
+  },
+  { text: "ab\n", start: [1, 1], keys: ["g", "e", "j", "*"], register: "/" },
+  { text: numbers, start: [1, 1], keys: ["Ctrl-a"] },
+  { text: numbers, start: [1, 1], keys: ["9", "Ctrl-x", "u", "U"] },
+  { text: numbers, start: [1, 1], keys: [...eachField, ")", "Alt-;", "v", "Ctrl-a"] },
+  { text: numbers, start: [1, 1], keys: [...eachField, "2", "0", "Ctrl-x"] },
+  { text: numbers, start: [1, 1], keys: [...eachField, '"', "#", "Ctrl-a", "u"] },
+  { text: "2024-02-28\n", start: [1, 1], keys: ["v", "g", "l", "2", "Ctrl-a"] },
+  { text: words, start: [1, 1], keys: ["v", "l", "Ctrl-a"] },
+  { text: words, start: [1, 1], keys: [...branches, "Alt-u"] },
+  { text: words, start: [1, 1], keys: [...branches, "Alt-u", "Alt-u"] },
+  { text: words, start: [1, 1], keys: [...branches, "3", "Alt-u", "2", "Alt-U"] },
+  { text: words, start: [1, 1], keys: [...branches, "9", "Alt-u", "Alt-u", "U"] },
+  { text: words, start: [1, 1], keys: [...branches, "9", "Alt-u", "9", "Alt-U"] },
+  { text: indented, start: [2, 6], keys: ["i", "Ctrl-u", "Escape", "u", "U"] },
+  { text: indented, start: [2, 6], keys: ["i", "Ctrl-u", "Ctrl-u", "Escape"] },
+  { text: indented, start: [2, 6], keys: ["i", "Ctrl-u", "Ctrl-u", "Ctrl-u", "Escape"] },
+  { text: "one\n", start: [1, 1], keys: ["i", "Ctrl-u", "Escape"] },
+  { text: indented, start: [2, 6], keys: ["i", "Ctrl-k", "Escape", "u", "U"] },
+  { text: indented, start: [2, 6], keys: ["a", "Ctrl-k", "Ctrl-k", "Escape"] },
+  { text: "one\ntwo", start: [2, 2], keys: ["a", "Ctrl-k", "Escape"] },
+  { text: "one\n", start: [1, 2], keys: ["g", "e", "j", "i", "Ctrl-k", "Escape"] },
+  {
+    text: lines,
+    start: [1, 1],
+    keys: ["%", "s", "m", "Enter", "i", "Ctrl-u", "Z", "Ctrl-k", "Escape"],
+  },
+  // The final line break leaves an empty last line that can hold a cursor.
+  { text: "ab\ncd\n", start: [2, 1], keys: "C" },
+  { text: "ab\ncd\n", start: [2, 2], keys: "C" },
+  { text: "", start: [1, 1], keys: ["C", "Alt-C", "_", ")", "Alt-)", "&"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "K", "m", "Enter"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "Alt-K", "m", "Enter"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, ")", "K", "z", "Enter"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, ")", "Alt-K", ".", "Enter"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, ")", "K", "m", "Escape"] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", "Alt-;", "v", "K", "m", "Enter"] },
+  // An empty prompt repeats its register, and only searches redirect n.
+  { text: words, start: [1, 1], keys: ["%", "s", "t", "Enter", "%", "s", "Enter"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "K", "Enter", "Alt-K", "Enter"] },
+  { text: words, start: [1, 1], keys: ["%", "s", "Enter"] },
+  {
+    text: "one two one two\n",
+    start: [1, 1],
+    keys: [..."/one", "Enter", "%", '"', "a", ..."stwo", "Enter", ",", "n"],
+  },
+  { text: table, start: [1, 1], keys: [...equals, "&"] },
+  { text: table, start: [1, 1], keys: [...equals, "&", "u", "U"] },
+  { text: table, start: [1, 1], keys: [...equals, ")", "Alt-;", "v", "&"] },
+  { text: "\ta=1\n🙂b=2\n你好c=3\n", start: [1, 1], keys: [...equals, "&"] },
+  { text: table, start: [1, 1], keys: ["v", "j", "&"] },
+  { text: words, start: [1, 1], keys: [...eachWord, "Alt-)"] },
+  { text: words, start: [1, 1], keys: [...eachWord, "Alt-("] },
+  { text: words, start: [1, 1], keys: [...eachWord, ")", "Alt-;", "Alt-)", "u", "U"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "2", "Alt-)"] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "3", "Alt-("] },
+  { text: lines, start: [1, 1], keys: [...eachWord, "9", "Alt-("] },
+  { text: "a🙂 bcd\n", start: [1, 1], keys: ["%", "S", " ", "Enter", "v", "Alt-)"] },
+  { text: columns, start: [1, 6], keys: "C" },
+  { text: columns, start: [1, 6], keys: "2C" },
+  { text: columns, start: [1, 6], keys: "vlC" },
+  { text: columns, start: [4, 6], keys: ["2", "Alt-C"] },
+  { text: columns, start: [4, 6], keys: ["v", "l", "Alt-;", "Alt-C"] },
+  { text: multiLines, start: [1, 3], keys: "vj2C" },
+  { text: multiLines, start: [6, 4], keys: ["v", "k", "Alt-C"] },
+  { text: "\t🙂abc\n    🙂abc\n   \t🙂abc\n", start: [1, 3], keys: "2C" },
+  { text: "last", start: [1, 4], keys: "C" },
+  { text: multiLines, start: [1, 2], keys: ["%", "Alt-s", "Alt-;", "Alt-C"] },
+  { text: multiLines, start: [1, 2], keys: ["%", "Alt-s", ")", "C"] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", ")"] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", "2", "(", ","] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", ")", "9", "("] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", "2", ")", "Alt-,"] },
+  { text: words, start: [1, 1], keys: ["Alt-,"] },
+  { text: "xy z\n", start: [1, 1], keys: [...adjacent, "Alt-_"] },
+  { text: "xy z\n", start: [1, 1], keys: [...adjacent, ")", "Alt-;", "Alt--"] },
+  { text: "xy z\n", start: [1, 1], keys: [...adjacent, ")", "Alt-;", "Alt-_"] },
+  {
+    text: "  one  \n  two  \n\u2003🙂 \n",
+    start: [1, 1],
+    keys: ["%", "Alt-s", "Alt-;", "_"],
+  },
+  { text: "  \n   \n", start: [1, 1], keys: ["%", "Alt-s", ")", "_"] },
+  {
+    text: "  one  \n  two  \n",
+    start: [1, 1],
+    keys: ["%", "Alt-s", "Alt-;", "_", "Alt-:"],
+  },
   { text: separators, start: [1, 1], keys: ["f", ",", "Alt-a", "Alt-."] },
   { text: words, start: [1, 2], keys: "]f" },
   { text: words, start: [1, 2], keys: ["v", "[", "c", "Alt-."] },
@@ -968,10 +1081,14 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   "Alt-Shift-ArrowDown": "\x1b[1;4B",
   Backspace: "\x7f",
   Delete: "\x1b[3~",
+  "Ctrl-a": "\x01",
   "Ctrl-c": "\x03",
   "Ctrl-d": "\x04",
   "Ctrl-j": "\n",
+  "Ctrl-k": "\x0b",
+  "Ctrl-u": "\x15",
   "Ctrl-w": "\x17",
+  "Ctrl-x": "\x18",
   "Alt-Backspace": "\x1b\x7f",
 };
 const browserKeys: Readonly<Record<string, string | undefined>> = {
@@ -1053,12 +1170,13 @@ function nativeResult(fixture: Fixture, executable?: string) {
 
 async function press(key: string) {
   if (key.startsWith("Alt-") || key.startsWith("Ctrl-")) {
-    const [modifier, ...keys] = key.split("-");
-    const special = modifier === "Alt" ? Key.Alt : Key.Control;
-    const character = keys.at(-1)!;
+    const alt = key.startsWith("Alt-");
+    const special = alt ? Key.Alt : Key.Control;
+    const combination = key.slice(alt ? 4 : 5);
+    const shifted = combination.startsWith("Shift-");
+    const character = shifted ? combination.slice(6) : combination;
     const target = browserKeys[character] ?? character;
     const action = browser.action("key").down(special);
-    const shifted = keys[0] === "Shift";
     if (shifted) {
       action.down(Key.Shift);
     }

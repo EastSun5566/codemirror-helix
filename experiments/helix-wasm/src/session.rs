@@ -6,7 +6,7 @@ use helix_core::{
     auto_pairs::DEFAULT_PAIRS,
     chars::char_is_whitespace,
     comment, graphemes,
-    history::{History, State},
+    history::{History, State, UndoKind},
     indent::{IndentStyle, auto_detect_indent_style, indent_level_for_line},
     line_ending::{auto_detect_line_ending, line_end_char_index, str_is_line_ending},
     movement::{self, Direction, Movement},
@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use crate::navigation::{
     CharacterMotion, JUMP_ALPHABET, RepeatableMotion, SyntaxSelectionMotion, jump_selection,
     jump_words,
+};
+use crate::selection::{
+    ContentRotation, align_selections, copy_selection_on_line, increment_selections,
+    rotate_selection_contents, search_pattern, trim_selections,
 };
 
 type Registers = BTreeMap<String, Vec<String>>;
@@ -138,6 +142,8 @@ enum PromptKind {
     BackwardSearch,
     SelectionSearch,
     SplitSelection,
+    KeepSelections,
+    RemoveSelections,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +205,13 @@ enum CursorMotion {
     Horizontal,
     VisualLine,
     LogicalLine,
+}
+
+#[derive(Clone, Copy)]
+enum InsertDeletion {
+    Grapheme,
+    Word,
+    Line,
 }
 
 enum ClipboardEdit {
@@ -727,8 +740,8 @@ impl Session {
         (previous, end)
     }
 
-    // Adapted from helix-term's insert-mode character and word deletion (MPL-2.0).
-    fn delete_in_insert(&mut self, direction: Direction, word: bool) -> Vec<Edit> {
+    // Adapted from helix-term's insert-mode character, word and line deletion (MPL-2.0).
+    fn delete_in_insert(&mut self, direction: Direction, unit: InsertDeletion) -> Vec<Edit> {
         let text = self.doc.slice(..);
         let forward = direction == Direction::Forward;
         let mut forward_ranges = SmallVec::new();
@@ -737,10 +750,18 @@ impl Session {
             Transaction::delete_by_selection(&self.doc, &self.selection, |range| {
                 let cursor = range.cursor(text);
                 if forward {
-                    let end = if word {
-                        movement::move_next_word_end(text, *range, 1).to()
-                    } else {
-                        graphemes::next_grapheme_boundary(text, cursor)
+                    let end = match unit {
+                        InsertDeletion::Grapheme => graphemes::next_grapheme_boundary(text, cursor),
+                        InsertDeletion::Word => movement::move_next_word_end(text, *range, 1).to(),
+                        InsertDeletion::Line => {
+                            let line = range.cursor_line(text);
+                            let end = line_end_char_index(&text, line);
+                            if cursor == end {
+                                text.line_to_char(line + 1)
+                            } else {
+                                end
+                            }
+                        }
                     };
                     let mut preserved = *range;
                     if range.head > range.anchor {
@@ -748,20 +769,23 @@ impl Session {
                         preserved.head += 1;
                     }
                     forward_ranges.push(preserved);
-                    (cursor, end)
-                } else if word {
-                    let start = movement::move_prev_word_start(text, *range, 1).from();
-                    let mut removed = Range::new(start, cursor);
-                    // Exclude the block cursor from the deletion unless it is at EOF.
-                    if removed.to() == range.to() && range.to() != text.len_chars() {
-                        removed = Range::new(
-                            removed.from(),
-                            graphemes::prev_grapheme_boundary(text, range.to()),
-                        );
+                    return (cursor, end);
+                }
+                match unit {
+                    InsertDeletion::Grapheme => self.backspace_range(text, range),
+                    InsertDeletion::Line => (kill_line_start(text, range), cursor),
+                    InsertDeletion::Word => {
+                        let start = movement::move_prev_word_start(text, *range, 1).from();
+                        let mut removed = Range::new(start, cursor);
+                        // Exclude the block cursor from the deletion unless it is at EOF.
+                        if removed.to() == range.to() && range.to() != text.len_chars() {
+                            removed = Range::new(
+                                removed.from(),
+                                graphemes::prev_grapheme_boundary(text, range.to()),
+                            );
+                        }
+                        (removed.from(), removed.to())
                     }
-                    (removed.from(), removed.to())
-                } else {
-                    self.backspace_range(text, range)
                 }
             });
         if append_newline {
@@ -844,11 +868,19 @@ impl Session {
             action.changes = match key {
                 "Enter" | "Ctrl-j" => self.insert_newline(),
                 "Backspace" | "Shift-Backspace" | "Ctrl-h" => {
-                    self.delete_in_insert(Direction::Backward, false)
+                    self.delete_in_insert(Direction::Backward, InsertDeletion::Grapheme)
                 }
-                "Delete" | "Ctrl-d" => self.delete_in_insert(Direction::Forward, false),
-                "Ctrl-w" | "Alt-Backspace" => self.delete_in_insert(Direction::Backward, true),
-                "Alt-d" | "Alt-Delete" => self.delete_in_insert(Direction::Forward, true),
+                "Delete" | "Ctrl-d" => {
+                    self.delete_in_insert(Direction::Forward, InsertDeletion::Grapheme)
+                }
+                "Ctrl-w" | "Alt-Backspace" => {
+                    self.delete_in_insert(Direction::Backward, InsertDeletion::Word)
+                }
+                "Alt-d" | "Alt-Delete" => {
+                    self.delete_in_insert(Direction::Forward, InsertDeletion::Word)
+                }
+                "Ctrl-u" => self.delete_in_insert(Direction::Backward, InsertDeletion::Line),
+                "Ctrl-k" => self.delete_in_insert(Direction::Forward, InsertDeletion::Line),
                 _ => return Action::default(),
             };
             return action;
@@ -1008,6 +1040,46 @@ impl Session {
             ">" | "<" => self.change_indent(key == ">", count, &mut action),
             ";" => self.selection = self.selection.clone().cursors(self.doc.slice(..)),
             "Alt-;" => self.selection = self.selection.clone().transform(|range| range.flip()),
+            "Alt-:" => {
+                self.selection = self
+                    .selection
+                    .clone()
+                    .transform(|range| range.with_direction(Direction::Forward));
+            }
+            "Alt--" => self.selection = self.selection.clone().merge_ranges(),
+            "Alt-_" => self.selection = self.selection.clone().merge_consecutive_ranges(),
+            "_" => self.selection = trim_selections(self.doc.slice(..), &self.selection),
+            "C" | "Alt-C" => {
+                let direction = if key == "C" {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                };
+                self.selection = copy_selection_on_line(
+                    self.doc.slice(..),
+                    &self.selection,
+                    direction,
+                    count,
+                    self.tab_width,
+                );
+            }
+            "&" => match align_selections(&self.doc, &self.selection, self.tab_width) {
+                Ok(transaction) => {
+                    action.changes = self.edit(transaction);
+                    self.mode = Mode::Normal;
+                }
+                Err(message) => action.message = Some(message.into()),
+            },
+            "Alt-(" | "Alt-)" => {
+                let rotation = if key == "Alt-)" {
+                    ContentRotation::Forward
+                } else {
+                    ContentRotation::Backward
+                };
+                let transaction =
+                    rotate_selection_contents(&self.doc, &self.selection, rotation, count_prefix);
+                action.changes = self.edit(transaction);
+            }
             "Alt-s" => {
                 self.selection =
                     helix_core::selection::split_on_newline(self.doc.slice(..), &self.selection)
@@ -1015,6 +1087,26 @@ impl Session {
             "," => {
                 let range = self.selection.primary();
                 self.selection = Selection::single(range.anchor, range.head);
+            }
+            "Alt-," => {
+                if self.selection.len() == 1 {
+                    action.message = Some("no selections remaining".into());
+                } else {
+                    self.selection = self
+                        .selection
+                        .clone()
+                        .remove(self.selection.primary_index());
+                }
+            }
+            "(" | ")" => {
+                let len = self.selection.len();
+                let shift = if key == ")" {
+                    count % len
+                } else {
+                    len.saturating_sub(count) % len
+                };
+                self.selection
+                    .set_primary_index((self.selection.primary_index() + shift) % len);
             }
             "v" => {
                 self.mode = if self.mode == Mode::Select {
@@ -1052,17 +1144,50 @@ impl Session {
                 action.changes = self.edit(edit);
                 self.normal_mode();
             }
-            "/" | "?" | "s" | "S" => {
+            "*" | "Alt-*" => {
+                let register = explicit_register.unwrap_or_else(|| "/".into());
+                let pattern = search_pattern(self.doc.slice(..), &self.selection, key == "*");
+                action.message = Some(format!("register '{register}' set to '{pattern}'"));
+                if register != "_" {
+                    self.push_register(&register, pattern);
+                    action.registers_changed = true;
+                }
+                self.last_search_register = register;
+            }
+            "Ctrl-a" | "Ctrl-x" => {
+                let sign = if key == "Ctrl-a" { 1 } else { -1 };
+                let amount = sign * i64::try_from(count).unwrap_or(i64::MAX);
+                // The # register adds one more step for each following selection.
+                let step = if explicit_register.as_deref() == Some("#") {
+                    sign
+                } else {
+                    0
+                };
+                if let Some(transaction) =
+                    increment_selections(&self.doc, &self.selection, amount, step)
+                {
+                    action.changes = self.edit(transaction);
+                    self.mode = Mode::Normal;
+                }
+            }
+            "/" | "?" | "s" | "S" | "K" | "Alt-K" => {
                 let kind = match key {
                     "/" => PromptKind::Search,
                     "?" => PromptKind::BackwardSearch,
                     "s" => PromptKind::SelectionSearch,
+                    "K" => PromptKind::KeepSelections,
+                    "Alt-K" => PromptKind::RemoveSelections,
                     _ => PromptKind::SplitSelection,
                 };
+                let register = explicit_register.unwrap_or_else(|| "/".into());
+                // Only searches choose the register that n and N read.
+                if matches!(kind, PromptKind::Search | PromptKind::BackwardSearch) {
+                    self.last_search_register = register.clone();
+                }
                 self.pending_prompt = Some(PendingPrompt {
                     kind,
                     selection: self.selection.clone(),
-                    register: explicit_register.unwrap_or_else(|| "/".into()),
+                    register,
                 });
                 action.effect = Some(Effect::Prompt { kind });
             }
@@ -1119,40 +1244,48 @@ impl Session {
                     return self.paste(&values, after, count, mode);
                 }
             }
-            "u" | "U" => {
-                let mut batch: Option<Transaction> = None;
-                let before = self.doc.clone();
-                for _ in 0..count {
-                    let transaction = if key == "u" {
-                        self.history.undo()
-                    } else {
-                        self.history.redo()
-                    };
-                    let Some(transaction) = transaction.cloned() else {
-                        action.message = Some(
-                            (if key == "u" {
-                                "Already at oldest change"
-                            } else {
-                                "Already at newest change"
-                            })
-                            .into(),
-                        );
-                        break;
-                    };
-                    self.apply(&transaction);
-                    batch = Some(match batch {
-                        Some(previous) => previous.compose(transaction),
-                        None => transaction,
-                    });
-                }
-                if let Some(batch) = batch {
-                    action.changes = encode_edits(&before, &batch);
-                }
-            }
+            "u" | "U" | "Alt-u" | "Alt-U" => self.travel_history(key, count, &mut action),
             _ => return Action::default(),
         }
         self.normalize();
         action
+    }
+
+    // u and U follow the current undo branch; Alt-u and Alt-U visit every revision
+    // in the order it was made.
+    fn travel_history(&mut self, key: &str, count: usize, action: &mut Action) {
+        let backward = matches!(key, "u" | "Alt-u");
+        let before = self.doc.clone();
+        let mut batch: Option<Transaction> = None;
+        for _ in 0..count {
+            let transactions: Vec<_> = match key {
+                "u" => self.history.undo().cloned().into_iter().collect(),
+                "U" => self.history.redo().cloned().into_iter().collect(),
+                "Alt-u" => self.history.earlier(UndoKind::Steps(1)),
+                _ => self.history.later(UndoKind::Steps(1)),
+            };
+            if transactions.is_empty() {
+                action.message = Some(
+                    if backward {
+                        "Already at oldest change"
+                    } else {
+                        "Already at newest change"
+                    }
+                    .into(),
+                );
+                break;
+            }
+            for transaction in transactions {
+                self.apply(&transaction);
+                batch = Some(match batch {
+                    Some(previous) => previous.compose(transaction),
+                    None => transaction,
+                });
+            }
+        }
+        if let Some(batch) = batch {
+            action.changes = encode_edits(&before, &batch);
+        }
     }
 
     fn read_count(&mut self, key: &str) -> bool {
@@ -1893,6 +2026,16 @@ impl Session {
             return action;
         };
         self.selection = prompt.selection.clone();
+        // Submitting an empty prompt repeats the newest entry in its register.
+        let query = if matches!(phase, PromptPhase::Submit) && query.is_empty() {
+            self.registers
+                .get(&prompt.register)
+                .and_then(|values| values.first())
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            query
+        };
         if !matches!(phase, PromptPhase::Cancel) && !query.is_empty() {
             if let Some(regex) = search_regex(&query) {
                 match prompt.kind {
@@ -1921,10 +2064,29 @@ impl Session {
                             &regex,
                         );
                     }
+                    PromptKind::KeepSelections | PromptKind::RemoveSelections => {
+                        if let Some(selection) = helix_core::selection::keep_or_remove_matches(
+                            self.doc.slice(..),
+                            &self.selection,
+                            &regex,
+                            matches!(prompt.kind, PromptKind::RemoveSelections),
+                        ) {
+                            self.selection = selection;
+                        } else {
+                            action.message = Some("no selections remaining".into());
+                        }
+                    }
                 }
                 if matches!(phase, PromptPhase::Submit) {
-                    self.last_search_register = prompt.register.clone();
-                    self.registers.insert(prompt.register.clone(), vec![query]);
+                    // hx does not store a repeated entry twice in a row.
+                    if self
+                        .registers
+                        .get(&prompt.register)
+                        .and_then(|values| values.first())
+                        != Some(&query)
+                    {
+                        self.push_register(&prompt.register, query);
+                    }
                     action.registers_changed = true;
                 }
             } else if matches!(phase, PromptPhase::Submit) {
@@ -1974,6 +2136,14 @@ impl Session {
         };
         self.normalize();
         true
+    }
+
+    // Search history keeps its newest entry first, as hx reads it.
+    fn push_register(&mut self, register: &str, value: String) {
+        self.registers
+            .entry(register.into())
+            .or_default()
+            .insert(0, value);
     }
 
     fn yank(&mut self, register: String) -> Option<Effect> {
@@ -2129,6 +2299,21 @@ fn repeat_text(text: &str, count: usize) -> Option<String> {
         repeated.push_str(text);
     }
     Some(repeated)
+}
+
+// Adapted from helix-term's kill_to_line_start (MPL-2.0).
+fn kill_line_start(text: RopeSlice, range: &Range) -> usize {
+    let line = range.cursor_line(text);
+    let start = text.line_to_char(line);
+    let cursor = range.cursor(text);
+    if cursor == start && line != 0 {
+        return line_end_char_index(&text, line - 1);
+    }
+    text.line(line)
+        .first_non_whitespace_char()
+        .map(|indent| start + indent)
+        .filter(|&indent| indent < cursor)
+        .unwrap_or(start)
 }
 
 fn unmodified_key(mut key: &str) -> &str {

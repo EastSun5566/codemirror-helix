@@ -113,7 +113,13 @@ type HostEffect =
   | { type: "jumpLabels"; labels: { at: number; label: string }[] }
   | {
       type: "prompt";
-      kind: "search" | "backward-search" | "selection-search" | "split-selection";
+      kind:
+        | "search"
+        | "backward-search"
+        | "selection-search"
+        | "split-selection"
+        | "keep-selections"
+        | "remove-selections";
     };
 
 interface Reply {
@@ -302,13 +308,15 @@ export function createWasmEngine(
     const { action, selection } = reply;
     const modeChanged = mode !== reply.mode;
     mode = reply.mode;
+    const registers = action.registersChanged ? state().registers : undefined;
+    search = registers?.["/"]?.[0] ?? search;
     if (adapter.applyTransaction) {
       adapter.applyTransaction(
         action.changes,
         selection.selections,
         selection.mainIndex,
         mode,
-        action.registersChanged ? state().registers : undefined,
+        registers,
       );
     } else {
       adapter.operation(() => {
@@ -347,6 +355,8 @@ export function createWasmEngine(
         "backward-search": "search:",
         "selection-search": "select:",
         "split-selection": "split:",
+        "keep-selections": "keep:",
+        "remove-selections": "remove:",
       };
       const sendPrompt = (phase: "update" | "submit" | "cancel", text: string) => {
         if (!destroyed && !suspended) {
@@ -361,10 +371,7 @@ export function createWasmEngine(
         label: labels[effect.kind],
         initialValue: "",
         onInput: (text) => sendPrompt("update", text),
-        onSubmit(text) {
-          sendPrompt("submit", text);
-          search = state().registers["/"]?.[0] ?? search;
-        },
+        onSubmit: (text) => sendPrompt("submit", text),
         onCancel: () => sendPrompt("cancel", ""),
       });
       return;

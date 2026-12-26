@@ -19,10 +19,10 @@ foreach key $keys {
     send -- [expr {$key eq "\u001b" ? "\u001b\[27u" : $key}]
 }
 if {[info exists env(HELIX_PARITY_OUTPUT)]} {
-    if {$register eq "a"} {
-        send -- {:wasm-parity a}
-    } else {
+    if {$register eq "\""} {
         send -- {:wasm-parity}
+    } else {
+        send -- ":wasm-parity $register"
     }
     set output $env(HELIX_PARITY_OUTPUT)
 } else {

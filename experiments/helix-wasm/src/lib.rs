@@ -1,4 +1,5 @@
 mod navigation;
+mod selection;
 mod session;
 #[cfg(target_os = "wasi")]
 mod syntax;

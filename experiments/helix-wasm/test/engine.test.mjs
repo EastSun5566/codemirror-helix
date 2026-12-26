@@ -225,6 +225,76 @@ test("surround replacement previews both delimiters and cancels stale offsets", 
   engine.destroy();
 });
 
+test("keep and remove prompts preview, cancel, and report an empty result", () => {
+  const prompts = [];
+  const messages = [];
+  const app = session("one\ntwo\nten\n", undefined, {
+    onPrompt: (request) => prompts.push(request),
+    onStatus: (event) => {
+      if (event.type === "message") {
+        messages.push(event.message);
+      }
+    },
+  });
+  const { engine } = app;
+  const ranges = () => engine.snapshot().selections;
+  const main = () => engine.snapshot().mainIndex;
+  engine.handleKey("%");
+  assert.equal(engine.handleKey("&"), true);
+  assert.deepEqual(messages.splice(0), ["align cannot work with multi line selections"]);
+  engine.handleKey("Alt-s");
+  engine.handleKey(")");
+  const original = ranges();
+  assert.equal(original.length, 3);
+
+  engine.handleKey("K");
+  const keep = prompts.pop();
+  assert.equal(keep.label, "keep:");
+  keep.onInput("t");
+  assert.deepEqual(ranges(), original.slice(1));
+  assert.equal(main(), 0);
+  keep.onInput("tw");
+  assert.deepEqual(ranges(), original.slice(1, 2));
+  keep.onCancel();
+  assert.deepEqual(ranges(), original);
+  assert.equal(main(), 1);
+
+  engine.handleKey("Alt-K");
+  const remove = prompts.pop();
+  assert.equal(remove.label, "remove:");
+  remove.onSubmit("[a-z]");
+  assert.deepEqual(messages, ["no selections remaining"]);
+  assert.deepEqual(ranges(), original);
+  assert.equal(main(), 1);
+  assert.deepEqual(app.errors, []);
+  engine.destroy();
+});
+
+test("selection search publishes its pattern to the register and host snapshot", () => {
+  const messages = [];
+  const app = session("a.b a.b\n", undefined, {
+    onStatus: (event) => {
+      if (event.type === "message") {
+        messages.push(event.message);
+      }
+    },
+  });
+  const { engine } = app;
+  for (const key of ["v", "l", "l", "*"]) {
+    assert.equal(engine.handleKey(key), true);
+  }
+  assert.deepEqual(engine.readRegister("/"), ["\\ba\\.b\\b"]);
+  assert.equal(engine.snapshot().search, "\\ba\\.b\\b");
+  assert.deepEqual(messages, ["register '/' set to '\\ba\\.b\\b'"]);
+  for (const key of ['"', "_", "Alt-*"]) {
+    engine.handleKey(key);
+  }
+  assert.equal(engine.readRegister("_"), undefined);
+  assert.equal(engine.snapshot().search, "\\ba\\.b\\b");
+  assert.deepEqual(app.errors, []);
+  engine.destroy();
+});
+
 test("clipboard preserves count and discards replies after edit or destroy", async () => {
   let resolve;
   const app = session(
