@@ -1,4 +1,5 @@
 import portableCases from "../../../test/fixtures/portable-cases.json";
+import type CodeMirror from "codemirror";
 import type { InitialSelection } from "../../../test/fixtures/cm6-command-cases.ts";
 
 declare global {
@@ -59,6 +60,60 @@ describe("codemirror-helix-cm5", () => {
     expect(await call((api) => api.value(0))).toBe("okabc");
     expect(index).toBe(0);
   });
+
+  for (const height of ["300px", "auto"]) {
+    it(`shows the panel inside an editor with height ${height}`, async () => {
+      const layout = await browser.execute((height) => {
+        const index = window.cm5Test.create("line\n".repeat(height === "auto" ? 5 : 60));
+        const root = document.querySelectorAll<HTMLElement>(".CodeMirror")[index]!;
+        const editor = (root as unknown as { CodeMirror: CodeMirror.Editor }).CodeMirror;
+        editor.setSize(null, height);
+        editor.scrollTo(0, 1e6);
+        const panelElement = root.querySelector(".cm-helix-panel")!;
+        const measure = () => {
+          const { top, bottom, left, width, height } =
+            panelElement.getBoundingClientRect();
+          return {
+            top,
+            bottom,
+            height,
+            seen: panelElement.contains(
+              document.elementFromPoint(left + width / 2, top + height / 2),
+            ),
+          };
+        };
+        root.scrollIntoView({ block: "center" });
+        const panel = measure();
+        const bar = root.querySelector<HTMLElement>(".CodeMirror-vscrollbar")!;
+        const info = editor.getScrollInfo();
+        const result = {
+          panel,
+          bottom: root.getBoundingClientRect().bottom,
+          height: root.offsetHeight,
+          textBottom: editor.charCoords({ line: editor.lastLine(), ch: 0 }, "window")
+            .bottom,
+          bar: bar.offsetHeight && bar.getBoundingClientRect().bottom,
+          barRange: bar.offsetHeight && bar.scrollHeight - bar.clientHeight,
+          range: info.height - info.clientHeight,
+        };
+        window.cm5Test.key(index, "/");
+        root.scrollIntoView({ block: "center" });
+        const input = root.querySelector("input")!.getBoundingClientRect();
+        return { ...result, prompt: measure(), input: input.bottom - input.top };
+      }, height);
+      const { panel, prompt } = layout;
+      expect(panel.seen && prompt.seen).toBe(true);
+      expect(Math.abs(panel.bottom - layout.bottom)).toBeLessThan(1);
+      expect(layout.textBottom).toBeLessThanOrEqual(panel.top + 1);
+      expect(prompt.height).toBe(panel.height);
+      expect(layout.input).toBeLessThanOrEqual(panel.height);
+      if (height === "300px") {
+        expect(layout.height).toBe(300);
+        expect(Math.abs(layout.bar - panel.top)).toBeLessThan(1);
+        expect(Math.abs(layout.barRange - layout.range)).toBeLessThanOrEqual(1);
+      }
+    });
+  }
 
   it("isolates mode and state across editor instances", async () => {
     await call((api) => {

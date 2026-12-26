@@ -325,6 +325,8 @@ export function attachHelix(
   });
 
   wrapper.classList.add("cm-helix");
+  // The panel takes some of the height that CodeMirror measured.
+  editor.refresh();
   panel.setMode(engine.getMode());
 
   const localKeyMap: CodeMirror.KeyMap = {
