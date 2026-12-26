@@ -12,6 +12,7 @@ declare global {
     helixWasmPoc: {
       cm5: CodeMirror.Editor;
       cm6: EditorView;
+      calls: [name: string, argument: unknown][];
       reset(
         text: string,
         cursor: number,
@@ -60,7 +61,275 @@ const eachField = ["%", "s", "\\", "S", "+", "Enter"];
 const eachWord = ["%", "s", "\\", "w", "+", "Enter"];
 const numbers = "7 -1 0x0f\n1_000 é 99\n";
 const branches = ["r", "a", "l", "r", "b", "u", "l", "l", "r", "c"];
+const margins = { rows: 12 };
+// These lines wrap at the same words with and without the marker that hx adds.
+const longLines = Array.from(
+  { length: 10 },
+  (_, i) => `row${i} one two three fourteen sixteen\n`,
+).join("");
+// A motion to a window row after each scroll shows which row is at the top.
+const scrolling: Fixture[] = [
+  ["Ctrl-d"],
+  ["Ctrl-d", "Ctrl-d", "g", "t"],
+  ["Ctrl-d", "Ctrl-d", "Ctrl-u", "g", "b"],
+  ["Ctrl-f"],
+  ["Ctrl-f", "Ctrl-f", "g", "b"],
+  ["PageDown", "PageDown", "PageUp", "g", "t"],
+  ["v", "Ctrl-d"],
+  ["v", "Ctrl-f", "g", "b"],
+  ["5", "z", "j", "g", "t"],
+  ["z", "5", "j", "3", "z", "k", "g", "t"],
+  ["Ctrl-f", "z", "b", "g", "t"],
+  ["Ctrl-f", "z", "z", "g", "t"],
+  ["Ctrl-f", "z", "t", "g", "b"],
+  ["z", " ", "z", "Ctrl-f", "z", "Backspace", "g", "t"],
+  ["Z", "j", "3", "j", "x", "k", "Escape", "l", "g", "t"],
+  ["v", "Z", "j", "Escape", "l"],
+  ["z", "Escape", "l"],
+  ["z", "/", ..."line2", "Enter", "z", "n"],
+].flatMap((keys) =>
+  [windowed, margins].map((window) => ({
+    text: viewportText,
+    start: [1, 3] as const,
+    keys,
+    window,
+  })),
+);
+const roomy = { rows: 16 };
+// Every key keeps the scroll margins and searches centre a match out of view.
+const following: Fixture[] = [
+  ["1", "2", "j", "g", "t"],
+  ["2", "0", "G", "g", "t"],
+  ["2", "0", "G", "8", "k", "g", "t"],
+  ["v", "2", "0", "j", "g", "t"],
+  ["g", "e", "g", "t"],
+  ["g", "e", "6", "k", "g", "t"],
+  ["g", "e", "z", "t", "g", "c"],
+  ["Ctrl-f", "Ctrl-f", "Ctrl-f", "g", "t"],
+  ["Ctrl-f", "Ctrl-f", "Ctrl-f", "Ctrl-b", "g", "t"],
+  ["/", ..."line25", "Enter", "g", "t"],
+  ["/", ..."line25", "Escape", "g", "b"],
+  ["/", ..."line1", "Enter", "4", "n", "g", "t"],
+  ["2", "5", "G", "?", ..."line3", "Enter", "g", "b"],
+  ["2", "0", "G", "x", "d", "u", "g", "t"],
+  ["2", "0", "G", "%", "d", "u", "g", "t"],
+  ["2", "0", "G", "x", "g", "t"],
+  ["2", "0", "G", "3", "x", "g", "t"],
+  ["3", "0", "G", "o", "x", "Escape", "g", "t"],
+  ["i", "PageDown", "x", "Escape", "g", "t"],
+  ["i", "PageDown", "PageDown", "PageUp", "x", "Escape", "g", "b"],
+  ["1", "1", "G", "i", "Enter", "Enter", "Enter", "Escape", "g", "t"],
+].flatMap((keys) =>
+  [windowed, roomy].map((window) => ({
+    text: viewportText,
+    start: [1, 3] as const,
+    keys,
+    window,
+  })),
+);
+const pairs = 'foo bar\n  \nfoo(baz)\n"q" end\n';
+// `.` repeats the last insertion.
+const repeating: Fixture[] = [
+  ...[
+    [".", "l"],
+    ["v", ".", "l"],
+    ["i", "X", "Escape", "j", "."],
+    ["a", "X", "Y", "Escape", "j", "."],
+    ["i", "X", "Escape", "3", "."],
+    ["a", "X", "Escape", "3", ".", "u"],
+    ["a", "X", "Escape", "3", ".", "u", "U"],
+    ["I", "X", "Escape", "j", "."],
+    ["A", "X", "Escape", "j", "."],
+    ["o", "X", "Escape", "."],
+    ["2", "o", "X", "Escape", "."],
+    ["O", "X", "Escape", "2", "."],
+    ["o", "Escape", "2", "."],
+    ["e", "c", "X", "Escape", "j", "b", "."],
+    ["x", "c", "X", "Escape", "j", "x", "."],
+    ["x", "c", "X", "Escape", "j", "x", "2", "."],
+    ["x", "Alt-c", "X", "Escape", "j", "x", "."],
+    ["v", "l", "c", "X", "Escape", "j", "v", "l", "l", "."],
+    ["i", "(", "x", ")", "Escape", "j", "."],
+    ["a", "'", "Escape", "g", "l", "."],
+    ["i", "a", "b", "Backspace", "c", "Escape", "j", "."],
+    ["i", "Backspace", "X", "Escape", "j", "l", "l", "."],
+    ["a", "X", "Ctrl-w", "Y", "Escape", "j", "."],
+    ["i", "X", "ArrowLeft", "Y", "Escape", "j", "."],
+    ["i", "X", "Enter", "Y", "Escape", "j", "."],
+    ["i", "X", "Home", "Y", "End", "Z", "Escape", "j", "."],
+    ["i", "X", "Ctrl-s", "Y", "Escape", "j", "2", ".", "u"],
+    ["i", " ", "你", "é", "Escape", "j", "."],
+    ["i", "Paste:XY", "Escape", "j", "."],
+    ["i", "a", "Paste:XY", "b", "Escape", "j", "."],
+    ["C", "i", "X", "Escape", "j", "."],
+    ["i", "X", "Escape", "C", "l", "."],
+    ["i", "X", "Escape", "Escape", "d", "."],
+    ["i", "X", "Escape", "z", ".", "l"],
+    ["i", "X", "Escape", "g", ".", "l"],
+    ["i", "X", "Escape", "f", ".", "l"],
+    ["i", "X", "Escape", "Z", ".", "l"],
+    ["i", "h", "Enter", "Tab", "e", "Escape", "Z", ".", "l"],
+  ].map((keys): Fixture => ({ text: lines, start: [1, 2], keys })),
+  ...[
+    ['"', "a", "c", "X", "Escape", "w", ".", "g", "g"],
+    ["c", "X", "Escape", "w", '"', "a", ".", "y"],
+  ].map((keys): Fixture => ({ text: words, start: [1, 1], keys, register: "a" })),
+  { text: words, start: [1, 1], keys: ["c", "X", "Escape", "w", "."] },
+  { text: "", start: [1, 1], keys: ["i", "X", "Escape", "2", "."] },
+  { text: "one", start: [1, 3], keys: ["a", "X", "Escape", "2", "."] },
+  {
+    text: viewportText,
+    start: [1, 3],
+    keys: ["i", "j", "t", "x", "Escape", "2", "0", "G", "Z", ".", "g", "t"],
+    window: windowed,
+  },
+  {
+    text: viewportText,
+    start: [1, 3],
+    keys: ["i", "PageDown", "x", "Escape", "2", ".", "g", "t"],
+    window: windowed,
+  },
+];
+const script = "let a = 1;\n  let b = 2;\n\nlet c = 3;\n";
+// The Space menu. Neither side uses the system clipboard here.
+const spacing: Fixture[] = [
+  ...[
+    ["w", " ", "y", "w", " ", "p"],
+    ["w", " ", "y", "w", " ", "P"],
+    ["w", " ", "y", "w", "3", " ", "p", "u"],
+    ["w", " ", "y", "w", " ", "3", "p"],
+    ["w", " ", "y", "w", " ", "R"],
+    ["w", " ", "y", "w", " ", "2", "R"],
+    ["x", " ", "y", "g", "e", " ", "p"],
+    ["v", "l", " ", "y", "l"],
+    ["v", "l", " ", "Y", "l"],
+    [...eachWord, " ", "y"],
+    [...eachWord, " ", "Y"],
+    [...eachWord, " ", "y", " ", "p"],
+    [...eachWord, " ", "y", "l", " ", "R"],
+    [...eachWord, " ", "y", ",", " ", "p"],
+    [...eachWord, '"', "+", "y", '"', "+", "P"],
+    [...eachWord, " ", "Y", " ", "p"],
+    ["w", '"', "a", " ", "y", "w", '"', "a", " ", "p"],
+    [" ", "Escape", "w", " ", "y"],
+    ["3", " ", "Escape", "w", " ", "y"],
+  ].map(
+    (keys): Fixture => ({ text: "one two three\n", start: [1, 1], keys, register: "+" }),
+  ),
+  { text: words, start: [1, 1], keys: ["w", " ", "x", "d"] },
+  { text: words, start: [1, 1], keys: ["w", " ", "w", "n", "Escape", "d"] },
+  { text: words, start: [1, 1], keys: ["w", "Ctrl-w", "Escape", "d"] },
+  { text: words, start: [1, 1], keys: [" ", "c"] },
+  { text: words, start: [1, 1], keys: ["w", " ", "C", "l"] },
+  { text: words, start: [1, 1], keys: ["w", " ", "Alt-c"] },
+  ...[
+    [" ", "c"],
+    [" ", "c", " ", "c"],
+    ["w", " ", "C"],
+    ["w", " ", "C", " ", "C"],
+    ["w", " ", "C", " ", "c"],
+    ["w", " ", "C", "Ctrl-c"],
+    ["x", "x", " ", "c"],
+    ["%", " ", "c", "u"],
+    ["%", " ", "C"],
+    ["%", " ", "C", " ", "c"],
+    ["%", " ", "Alt-c", " ", "Alt-c"],
+    ["%", "Alt-s", " ", "C"],
+    ["%", "Alt-s", "_", " ", "C", " ", "c"],
+    ["v", "l", " ", "c", "l"],
+  ].map(
+    (keys): Fixture => ({ text: script, start: [1, 1], keys, language: "javascript" }),
+  ),
+];
+const inserting: Fixture[] = [
+  { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
+  { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["i", "(", "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["a", "'", "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["e", "a", "[", "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["A", " ", '"', "x", '"', "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["A", "{", "Enter", "x", "Escape"] },
+  { text: pairs, start: [1, 1], keys: ["A", "(", "[", "Backspace", "Escape"] },
+  { text: pairs, start: [3, 8], keys: ["i", ")", "Escape"] },
+  {
+    text: pairs,
+    start: [1, 1],
+    keys: ["%", "s", ..."foo", "Enter", "a", " ", "`", "Escape"],
+  },
+  { text: pairs, start: [1, 1], keys: ["A", "(", "x", "Escape", "u"] },
+  { text: lines, start: [1, 3], keys: ["a", "ArrowLeft", "x", "Escape"] },
+  { text: lines, start: [1, 3], keys: ["i", "ArrowRight", "ArrowRight", "x", "Escape"] },
+  { text: lines, start: [2, 1], keys: ["i", "ArrowLeft", "x", "Escape"] },
+  { text: lines, start: [2, 6], keys: ["i", "ArrowDown", "ArrowDown", "x", "Escape"] },
+  { text: lines, start: [4, 3], keys: ["i", "ArrowUp", "ArrowUp", "x", "Escape"] },
+  { text: lines, start: [2, 5], keys: ["i", "Home", "x", "Escape"] },
+  { text: lines, start: [2, 3], keys: ["i", "End", "x", "Escape"] },
+  { text: lines, start: [1, 2], keys: ["C", "i", "End", "x", "Home", "y", "Escape"] },
+  { text: lines, start: [1, 1], keys: ["i", "Tab", "x", "Escape"] },
+  { text: lines, start: [2, 3], keys: ["i", "Tab", "Escape"] },
+  { text: lines, start: [1, 3], keys: ["i", "Tab", "x", "Escape"] },
+  { text: lines, start: [1, 3], keys: ["i", "Shift-Tab", "x", "Escape"] },
+  { text: lines, start: [1, 1], keys: ["i", "x", "Ctrl-s", "y", "Escape", "u"] },
+  { text: lines, start: [2, 3], keys: ["x", "c", "n", "Escape"] },
+  { text: lines, start: [2, 3], keys: ["x", "2", "c", "n", "Escape", "u"] },
+  { text: lines, start: [1, 1], keys: ["%", "Alt-s", "x", "Alt-c", "n", "Escape"] },
+  { text: "one\ntwo\n", start: [3, 1], keys: ["v", "h", "d"] },
+  { text: "one\ntwo\n", start: [3, 1], keys: ["v", "Escape"] },
+  { text: lines, start: [1, 2], keys: ["Paste:XY"] },
+  { text: lines, start: [1, 2], keys: ["3", "Paste:XY"] },
+  { text: lines, start: [1, 2], keys: ["w", "Paste:new\n"] },
+  { text: lines, start: [1, 2], keys: ["v", "l", "Paste:XY"] },
+  { text: lines, start: [1, 2], keys: ["i", "Paste:X\nY", "z", "Escape"] },
+  { text: lines, start: [1, 2], keys: ["i", "a", "Paste:XY", "b", "Escape", "u"] },
+  { text: lines, start: [1, 2], keys: ["a", "Paste:XY", "Escape", "u"] },
+  {
+    text: lines,
+    start: [2, 3],
+    keys: ["Enter", "Backspace", "Delete", "Tab", "Ctrl-k", "Ctrl-h", "l"],
+  },
+  { text: lines, start: [1, 1], keys: ["/", "m", "Backspace", "Enter"] },
+  { text: lines, start: [1, 1], keys: ["/", "m", "Backspace", "Escape"] },
+];
 const cases: Fixture[] = [
+  ...scrolling,
+  ...following,
+  ...inserting,
+  ...repeating,
+  ...spacing,
+  { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
+  { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
+  { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
+  { text: viewportText, start: [12, 4], keys: "zcgb", window: scrolled },
+  {
+    text: viewportText,
+    start: [12, 4],
+    keys: ["3", "z", "k", "g", "b"],
+    window: scrolled,
+  },
+  // Helix scrolls past the last line, and scrolling back returns to the same row.
+  { text: viewportText, start: [30, 2], keys: ["Ctrl-f"], window: scrolled },
+  { text: viewportText, start: [28, 2], keys: ["Ctrl-d", "Ctrl-d"], window: scrolled },
+  {
+    text: viewportText,
+    start: [25, 2],
+    keys: ["3", "z", "j", "Ctrl-b", "g", "t"],
+    window: scrolled,
+  },
+  { text: "one\ntwo\n", start: [1, 2], keys: ["Ctrl-f", "Ctrl-b"], window: windowed },
+  { text: "", start: [1, 1], keys: ["Ctrl-f", "Ctrl-u", "z", "z"], window: windowed },
+  ...[
+    ["Ctrl-d", "g", "t"],
+    ["Ctrl-f", "g", "t"],
+    ["Ctrl-f", "Ctrl-u", "g", "b"],
+    ["5", "z", "j", "g", "t"],
+    ["Ctrl-f", "z", "b", "g", "t"],
+  ].map((keys) => ({
+    text: longLines,
+    start: [1, 3] as const,
+    keys,
+    window: windowed,
+    wrapWidth: 20,
+  })),
   { text: "cat scat cat.\n", start: [1, 1], keys: ["e", "*", "n"], register: "/" },
   { text: "cat scat cat.\n", start: [1, 1], keys: ["e", "Alt-*", "n"], register: "/" },
   { text: "a.b axb a.b\n", start: [1, 1], keys: ["v", "l", "l", "*", "v", "n"] },
@@ -1073,7 +1342,11 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   Home: "\x1b[H",
   End: "\x1b[F",
   Tab: "\t",
+  "Shift-Tab": "\x1b[Z",
   ArrowDown: "\x1b[B",
+  ArrowUp: "\x1b[A",
+  ArrowRight: "\x1b[C",
+  ArrowLeft: "\x1b[D",
   "Alt-ArrowUp": "\x1b[1;3A",
   "Alt-ArrowDown": "\x1b[1;3B",
   "Alt-ArrowRight": "\x1b[1;3C",
@@ -1081,11 +1354,17 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   "Alt-Shift-ArrowDown": "\x1b[1;4B",
   Backspace: "\x7f",
   Delete: "\x1b[3~",
+  PageDown: "\x1b[6~",
+  PageUp: "\x1b[5~",
   "Ctrl-a": "\x01",
+  "Ctrl-b": "\x02",
   "Ctrl-c": "\x03",
   "Ctrl-d": "\x04",
+  "Ctrl-f": "\x06",
+  "Ctrl-h": "\x08",
   "Ctrl-j": "\n",
   "Ctrl-k": "\x0b",
+  "Ctrl-s": "\x13",
   "Ctrl-u": "\x15",
   "Ctrl-w": "\x17",
   "Ctrl-x": "\x18",
@@ -1103,6 +1382,8 @@ const browserKeys: Readonly<Record<string, string | undefined>> = {
   ArrowLeft: Key.ArrowLeft,
   Backspace: Key.Backspace,
   Delete: Key.Delete,
+  PageDown: Key.PageDown,
+  PageUp: Key.PageUp,
 };
 
 function nativeResult(fixture: Fixture, executable?: string) {
@@ -1116,7 +1397,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
         : `text-width = ${fixture.wrapWidth}\n[editor.soft-wrap]\nenable = true\nwrap-at-text-width = true\n`;
     writeFileSync(
       join(cwd, "hx.toml"),
-      "[editor]\ninsert-final-newline = false\nauto-format = false\n" +
+      '[editor]\ninsert-final-newline = false\nauto-format = false\nclipboard-provider = "none"\n' +
         (fixture.window?.scrolloff === undefined
           ? ""
           : `scrolloff = ${fixture.window.scrolloff}\n`) +
@@ -1125,7 +1406,12 @@ function nativeResult(fixture: Fixture, executable?: string) {
     const prelude = fixture.window?.scrollAtCursorLine ? ["z", "t"] : [];
     const keys = [...prelude, ...fixture.keys].map(
       (key) =>
-        terminalKeys[key] ?? (key.startsWith("Alt-") ? "\x1b" + key.slice(4) : key),
+        terminalKeys[key] ??
+        (key.startsWith("Alt-")
+          ? "\x1b" + key.slice(4)
+          : key.startsWith("Paste:")
+            ? `\x1b[200~${key.slice(6)}\x1b[201~`
+            : key),
     );
     const output = join(cwd, "probe.json");
     execFileSync(
@@ -1169,6 +1455,22 @@ function nativeResult(fixture: Fixture, executable?: string) {
 }
 
 async function press(key: string) {
+  if (key.startsWith("Paste:")) {
+    await browser.execute((text) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      // Firefox hides the data of a synthetic ClipboardEvent.
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: clipboardData });
+      document.activeElement!.dispatchEvent(event);
+    }, key.slice(6));
+    return;
+  }
+  if (key === "Shift-Tab") {
+    const action = browser.action("key").down(Key.Shift).down(Key.Tab);
+    await action.up(Key.Tab).up(Key.Shift).perform();
+    return;
+  }
   if (key.startsWith("Alt-") || key.startsWith("Ctrl-")) {
     const alt = key.startsWith("Alt-");
     const special = alt ? Key.Alt : Key.Control;
@@ -1207,10 +1509,17 @@ async function focusInWindow(
         new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       const line = windowConfig.scrollAtCursorLine ? startLine : 1;
       if (editor === "cm5") {
-        cm5.setSize(
-          wrapWidth ? Math.ceil(wrapWidth * cm5.defaultCharWidth() + 8) : null,
-          windowConfig.rows * cm5.defaultTextHeight(),
-        );
+        const panel = cm5.getWrapperElement().querySelector(".cm-helix-panel")!;
+        const height =
+          windowConfig.rows * cm5.defaultTextHeight() +
+          panel.getBoundingClientRect().height;
+        cm5.setSize(null, height);
+        if (wrapWidth) {
+          const scrollbar =
+            cm5.getWrapperElement().clientWidth - cm5.getScrollInfo().clientWidth;
+          const width = Math.ceil(wrapWidth * cm5.defaultCharWidth() + 8) + scrollbar;
+          cm5.setSize(width, height);
+        }
         cm5.getWrapperElement().scrollIntoView({ block: "center" });
         cm5.focus();
         cm5.scrollTo(0, line === 1 ? 0 : cm5.heightAtLine(line - 1, "local"));
@@ -1222,7 +1531,8 @@ async function focusInWindow(
         cm6.scrollDOM.style.height = `${windowConfig.rows * cm6.defaultLineHeight}px`;
         cm6.scrollDOM.style.overflow = "auto";
         if (wrapWidth) {
-          cm6.dom.style.width = `${Math.ceil(wrapWidth * cm6.defaultCharacterWidth + 8)}px`;
+          const scrollbar = cm6.scrollDOM.offsetWidth - cm6.scrollDOM.clientWidth;
+          cm6.dom.style.width = `${Math.ceil(wrapWidth * cm6.defaultCharacterWidth + 8) + scrollbar}px`;
         }
         cm6.dom.scrollIntoView({ block: "center" });
         cm6.focus();
@@ -1309,7 +1619,56 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     }
   });
 
+  it("does not scroll the page when an editor opens", async () => {
+    const scrolled = await browser.execute(async () => {
+      const spacer = document.createElement("div");
+      spacer.style.height = "3000px";
+      document.body.prepend(spacer);
+      window.scrollTo(0, 0);
+      window.helixWasmPoc.reset("one\ntwo\n", 0);
+      for (let i = 0; i < 3; i += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      const { scrollY } = window;
+      spacer.remove();
+      return scrollY;
+    });
+    expect(scrolled).toBe(0);
+  });
+
+  it("runs the host commands of both editors and reports missing ones", async () => {
+    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    for (const name of ["cm5", "cm6"] as const) {
+      await browser.execute((name) => {
+        window.helixWasmPoc.calls.length = 0;
+        window.helixWasmPoc[name].focus();
+      }, name);
+      for (const key of [" ", "f", "3", "g", "n", " ", "/", "t", "w", "o", "Enter"]) {
+        await press(key);
+      }
+      expect(await browser.execute(() => window.helixWasmPoc.calls)).toEqual([
+        ["file_picker", 1],
+        [":buffer-next", 3],
+        ["global_search", "two"],
+      ]);
+      await press(" ");
+      await press("b");
+      const text = await browser.execute(
+        (name) => document.querySelector(`#${name}`)?.textContent,
+        name,
+      );
+      expect(text).toContain("buffer_picker is not available in this editor");
+    }
+  });
+
   for (const fixture of cases) {
+    const group = inserting.includes(fixture)
+      ? "insert "
+      : repeating.includes(fixture)
+        ? "repeat "
+        : spacing.includes(fixture)
+          ? "space "
+          : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");
@@ -1317,7 +1676,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
       fixture.text.length > 100 && fixture.window
         ? fixture.text.slice(0, 30) + "…"
         : fixture.text;
-    it(`matches hx ${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(source)}`, async () => {
+    it(`matches hx ${group}${language} for ${[...fixture.keys].join(" ")} at ${fixture.start.join(":")} in ${JSON.stringify(source)}`, async () => {
       const expected = nativeResult(fixture, probe);
       if (fixture.syntaxFragment !== undefined) {
         if ("selections" in expected) {
@@ -1346,6 +1705,18 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
       );
 
       for (const editor of ["cm5", "cm6"] as const) {
+        await browser.execute(() => {
+          let clipboard = "";
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              readText: async () => clipboard,
+              writeText: async (text: string) => {
+                clipboard = text;
+              },
+            },
+          });
+        });
         await focusInWindow(editor, fixture.window, fixture.start[0], fixture.wrapWidth);
         for (const key of fixture.keys) {
           await press(key);

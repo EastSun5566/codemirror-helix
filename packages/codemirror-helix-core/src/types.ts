@@ -64,6 +64,58 @@ export type HelixExternalCommand = (
   args: readonly string[],
 ) => boolean | void | Promise<boolean | void>;
 
+/** Commands of the WASM engine that only the host can run, by their name in hx. */
+export type HelixHostCommand =
+  // Space
+  | "file_picker"
+  | "file_picker_in_current_directory"
+  | "file_explorer"
+  | "file_explorer_in_current_buffer_directory"
+  | "buffer_picker"
+  | "jumplist_picker"
+  | "symbol_picker"
+  | "workspace_symbol_picker"
+  | "diagnostics_picker"
+  | "workspace_diagnostics_picker"
+  | "changed_file_picker"
+  | "code_action"
+  | "last_picker"
+  | "global_search"
+  | "hover"
+  | "rename_symbol"
+  | "select_references_to_symbol_under_cursor"
+  | "command_palette"
+  // g
+  | "goto_file"
+  | "goto_definition"
+  | "goto_declaration"
+  | "goto_type_definition"
+  | "goto_reference"
+  | "goto_implementation"
+  | "goto_last_accessed_file"
+  | "goto_last_modified_file"
+  | "goto_next_buffer"
+  | "goto_previous_buffer"
+  // Space w and Ctrl-w
+  | "rotate_view"
+  | "hsplit"
+  | "vsplit"
+  | "transpose_view"
+  | "goto_file_hsplit"
+  | "goto_file_vsplit"
+  | "wclose"
+  | "wonly"
+  | "jump_view_left"
+  | "jump_view_down"
+  | "jump_view_up"
+  | "jump_view_right"
+  | "swap_view_left"
+  | "swap_view_down"
+  | "swap_view_up"
+  | "swap_view_right"
+  | "hsplit_new"
+  | "vsplit_new";
+
 export interface HelixEngineOptions {
   config?: HelixConfig;
   init?: HelixSnapshot;

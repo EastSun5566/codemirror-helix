@@ -1,11 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
+use helix_core::syntax::config::BlockCommentToken;
 use helix_core::{
-    LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
+    Assoc, LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
     Tendril, Transaction,
-    auto_pairs::DEFAULT_PAIRS,
+    auto_pairs::{self, AutoPairs},
     chars::char_is_whitespace,
-    comment, graphemes,
+    comment,
+    doc_formatter::TextFormat,
+    graphemes,
     history::{History, State, UndoKind},
     indent::{IndentStyle, auto_detect_indent_style, indent_level_for_line},
     line_ending::{auto_detect_line_ending, line_end_char_index, str_is_line_ending},
@@ -26,6 +29,7 @@ use crate::selection::{
     ContentRotation, align_selections, copy_selection_on_line, increment_selections,
     rotate_selection_contents, search_pattern, trim_selections,
 };
+use crate::view::View;
 
 type Registers = BTreeMap<String, Vec<String>>;
 
@@ -71,13 +75,39 @@ pub struct Init {
     #[serde(default)]
     default_register: Option<String>,
     line_comment: Option<String>,
+    block_comments: Option<BlockComments>,
     language: Option<String>,
     scrolloff: Option<usize>,
+    auto_pairs: Option<AutoPairConfig>,
+    smart_tab: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BlockComments {
+    One(BlockCommentToken),
+    Many(Vec<BlockCommentToken>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AutoPairConfig {
+    Enable(bool),
+    Pairs(HashMap<char, char>),
+}
+
+/// A request with the part of the document that the host shows, if it can tell.
+#[derive(Deserialize)]
+pub struct Input {
+    #[serde(flatten)]
+    request: Request,
+    viewport: Option<Viewport>,
+    window: Option<Window>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum Request {
+enum Request {
     State,
     Registers {
         registers: Registers,
@@ -89,14 +119,21 @@ pub enum Request {
     },
     Edit {
         batches: Vec<Vec<Edit>>,
+        /// Whether the user entered the change, so that `.` repeats it.
+        #[serde(default)]
+        typed: bool,
         #[serde(flatten)]
         selection: Selections,
     },
     Key {
         key: String,
-        viewport: Option<Viewport>,
-        window: Option<Window>,
     },
+    /// Text that the browser pastes, which a terminal sends as a bracketed paste.
+    Paste {
+        text: String,
+    },
+    /// Keep the cursor in view after the host edited the text itself.
+    Reveal,
     Prompt {
         phase: PromptPhase,
         text: String,
@@ -110,10 +147,33 @@ pub enum Request {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Effect {
-    ReadClipboard { token: u32 },
-    WriteClipboard { text: String },
-    Prompt { kind: PromptKind },
-    JumpLabels { labels: Vec<JumpLabel> },
+    ReadClipboard {
+        token: u32,
+    },
+    WriteClipboard {
+        text: String,
+    },
+    Prompt {
+        kind: PromptKind,
+    },
+    JumpLabels {
+        labels: Vec<JumpLabel>,
+    },
+    /// A command on files, windows or a language server, which only the host has.
+    Command {
+        name: &'static str,
+        count: usize,
+        args: Vec<String>,
+    },
+}
+
+/// Show the row starting at `top` first, and the column `left` first.
+#[derive(Default, Serialize)]
+struct Scroll {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -132,7 +192,19 @@ struct Action {
     #[serde(skip_serializing_if = "Option::is_none")]
     effect: Option<Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scroll: Option<Scroll>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+}
+
+impl Action {
+    /// Keeps the latest results of consecutive commands, except for their changes.
+    fn include(&mut self, next: Action) {
+        self.registers_changed |= next.registers_changed;
+        self.effect = next.effect.or(self.effect.take());
+        self.scroll = next.scroll.or(self.scroll.take());
+        self.message = next.message.or(self.message.take());
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -144,6 +216,7 @@ enum PromptKind {
     SplitSelection,
     KeepSelections,
     RemoveSelections,
+    GlobalSearch,
 }
 
 #[derive(Deserialize)]
@@ -164,14 +237,46 @@ pub struct Viewport {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Window {
     height: usize,
+    /// Where each visible row starts. Only motions to a window row need more than one.
     rows: Vec<usize>,
+    /// The host cannot scroll further down.
+    #[serde(default)]
+    at_end: bool,
+    /// The first visible column.
+    left: Option<usize>,
+}
+
+/// The host's view while a request runs. Commands move it as they do a Helix view.
+struct Frame {
+    window: Window,
+    top: usize,
+    left: Option<usize>,
+    /// The top row that the host shows, following edits.
+    shown: usize,
+    /// An edit above the view made the host show other rows.
+    shifted: bool,
+}
+
+/// One step of the last insertion, relative to the cursors.
+enum InsertEvent {
+    Key(String),
+    Typed(char),
+    Delete { before: usize, after: usize },
+}
+
+/// What `.` repeats: the key that entered Insert mode, and everything until it ended.
+struct LastInsert {
+    command: String,
+    events: Vec<InsertEvent>,
 }
 
 struct PendingPrompt {
     kind: PromptKind,
     selection: Selection,
+    top: Option<usize>,
     register: String,
 }
 
@@ -193,6 +298,12 @@ enum PendingKey {
     Bracket(Direction),
     Match(MatchPrefix),
     Goto,
+    Space,
+    Window,
+    NewSplit,
+    View {
+        sticky: bool,
+    },
     Find(CharacterMotion),
     Replace,
     Jump {
@@ -214,12 +325,20 @@ enum InsertDeletion {
     Line,
 }
 
+#[derive(Clone, Copy)]
+enum PasteAt {
+    Before,
+    After,
+    Cursor,
+}
+
 enum ClipboardEdit {
-    Paste { after: bool, mode: Mode },
+    Paste { at: PasteAt, mode: Mode },
     Replace,
 }
 
 struct PendingClipboard {
+    register: String,
     token: u32,
     count: usize,
     edit: ClipboardEdit,
@@ -244,10 +363,21 @@ pub struct Session {
     last_motion: Option<RepeatableMotion>,
     last_search_register: String,
     line_comment: Option<String>,
+    block_comments: Option<Vec<BlockCommentToken>>,
     indent_style: IndentStyle,
     tab_width: usize,
     line_ending: LineEnding,
     scrolloff: usize,
+    /// The top row last requested from the host, which may be unable to scroll that
+    /// far past the end of the document.
+    requested_top: Option<usize>,
+    frame: Option<Frame>,
+    format: TextFormat,
+    auto_pairs: Option<AutoPairs>,
+    smart_tab: bool,
+    last_insert: LastInsert,
+    /// All changes made so far by the `.` in progress, which is one step to undo.
+    replay: Option<Transaction>,
     #[cfg(target_os = "wasi")]
     syntax: Option<crate::syntax::SyntaxSession>,
 }
@@ -289,10 +419,34 @@ impl Session {
                     Some("javascript" | "typescript" | "tsx") => Some("//".into()),
                     _ => None,
                 }),
+            block_comments: match init.block_comments {
+                Some(BlockComments::One(token)) => Some(vec![token]),
+                Some(BlockComments::Many(tokens)) => Some(tokens),
+                None => match init.language.as_deref() {
+                    Some("javascript" | "typescript" | "tsx") => {
+                        Some(vec![BlockCommentToken::default()])
+                    }
+                    _ => None,
+                },
+            },
             indent_style,
             tab_width,
             line_ending,
             scrolloff: init.scrolloff.unwrap_or(5),
+            requested_top: None,
+            frame: None,
+            format: TextFormat::default(),
+            auto_pairs: match init.auto_pairs {
+                Some(AutoPairConfig::Enable(false)) => None,
+                Some(AutoPairConfig::Pairs(pairs)) => Some(AutoPairs::new(pairs.iter())),
+                _ => Some(AutoPairs::default()),
+            },
+            smart_tab: init.smart_tab.unwrap_or(true),
+            last_insert: LastInsert {
+                command: "Escape".into(),
+                events: Vec::new(),
+            },
+            replay: None,
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -300,8 +454,10 @@ impl Session {
         Ok(session)
     }
 
-    pub fn receive(&mut self, request: Request) -> Result<Value, &'static str> {
-        let action = match request {
+    pub fn receive(&mut self, input: Input) -> Result<Value, &'static str> {
+        self.format = text_format(input.viewport);
+        self.frame = input.window.and_then(|window| self.open_frame(window));
+        let mut action = match input.request {
             Request::State => {
                 return Ok(json!({"mode": self.mode, "registers": self.registers,
                                  "selection": self.encode_selection()}));
@@ -317,6 +473,10 @@ impl Session {
                 self.awaiting_register = false;
                 self.cancel_pending_key();
                 self.pending_prompt = None;
+                if self.mode == Mode::Insert {
+                    let event = InsertEvent::Key("Escape".into());
+                    self.last_insert.events.push(event);
+                }
                 Action {
                     changes: self.normal_mode(),
                     ..Action::default()
@@ -330,7 +490,11 @@ impl Session {
                 self.normalize();
                 Action::default()
             }
-            Request::Edit { batches, selection } => {
+            Request::Edit {
+                batches,
+                typed,
+                selection,
+            } => {
                 let mut next = self.doc.clone();
                 let mut transaction: Option<Transaction> = None;
                 for changes in batches {
@@ -349,6 +513,9 @@ impl Session {
                 self.cancel_offset_preview();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
+                        if typed {
+                            self.record_typed(&transaction);
+                        }
                         transaction
                     } else {
                         transaction.with_selection(selection)
@@ -357,30 +524,43 @@ impl Session {
                 }
                 Action::default()
             }
-            Request::Key {
-                key,
-                viewport,
-                window,
-            } => self.key(&key, viewport, window),
+            Request::Key { key } => self.key(&key),
+            Request::Paste { text } => self.paste_text(text),
+            Request::Reveal => Action::default(),
             Request::Prompt { phase, text } => self.prompt(phase, text),
             Request::Clipboard { token, text } => {
                 let pending = self
                     .pending_clipboard
                     .take_if(|pending| pending.token == token)
                     .ok_or("Clipboard edit discarded because the editor changed")?;
+                // As in hx, a clipboard that still holds the last yank keeps its selections.
+                let values = self
+                    .registers
+                    .get(&pending.register)
+                    .filter(|saved| {
+                        let saved = saved.join("\n");
+                        saved.replace("\r\n", "\n") == text.replace("\r\n", "\n")
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| vec![text]);
                 match pending.edit {
-                    ClipboardEdit::Paste { after, mode } => {
-                        self.paste(&[text], after, pending.count, mode)
+                    ClipboardEdit::Paste { at, mode } => {
+                        self.paste(&values, at, pending.count, mode)
                     }
-                    ClipboardEdit::Replace => self.replace_from_register(&[text], pending.count),
+                    ClipboardEdit::Replace => self.replace_from_register(&values, pending.count),
                 }
             }
         };
+        self.close_frame(&mut action);
         Ok(json!({
             "mode": self.mode,
             "selection": self.encode_selection(),
+            "cursor": self.doc.char_to_utf16_cu(self.primary_cursor()),
             "awaitingKey": match self.pending_key {
                 Some(PendingKey::Goto) => Some("goto"),
+                Some(PendingKey::View { .. }) => Some("view"),
+                Some(PendingKey::Space) => Some("space"),
+                Some(PendingKey::Window | PendingKey::NewSplit) => Some("window"),
                 Some(PendingKey::Jump { .. }) => Some("jump"),
                 Some(_) => Some("target"),
                 None => None,
@@ -420,6 +600,7 @@ impl Session {
     fn apply(&mut self, transaction: &Transaction) -> Vec<Edit> {
         let before = self.doc.clone();
         assert!(transaction.apply(&mut self.doc));
+        self.map_view(transaction);
         #[cfg(target_os = "wasi")]
         if let Some(syntax) = &mut self.syntax {
             if !syntax.update(&before, &self.doc, transaction.changes()) {
@@ -431,6 +612,9 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| self.selection.clone().map(transaction.changes()));
         self.normalize();
+        if let Some(replay) = self.replay.take() {
+            self.replay = Some(replay.compose(transaction.clone()));
+        }
         encode_edits(&before, transaction)
     }
 
@@ -442,7 +626,7 @@ impl Session {
         let changes = self.apply(&transaction);
         if !changes.is_empty() {
             let transaction = transaction.with_selection(self.selection.clone());
-            if self.mode == Mode::Insert {
+            if self.mode == Mode::Insert || self.replay.is_some() {
                 self.pending_history = Some(match self.pending_history.take() {
                     Some((start, previous)) => (start, previous.compose(transaction)),
                     None => (original, transaction),
@@ -477,13 +661,19 @@ impl Session {
         self.appending = false;
         self.mode = Mode::Normal;
         self.normalize();
+        if self.replay.is_none() {
+            self.commit_history();
+        }
+        changes
+    }
+
+    fn commit_history(&mut self) {
         if let Some((start, transaction)) = self.pending_history.take()
             && !transaction.changes().is_empty()
         {
             self.history
                 .commit_revision(&transaction.with_selection(self.selection.clone()), &start);
         }
-        changes
     }
 
     // Adapted from helix-view::editor::try_restore_indent (MPL-2.0).
@@ -585,7 +775,12 @@ impl Session {
     }
 
     // Adapted from helix-term::commands::open (MPL-2.0).
-    fn open_line(&mut self, above: bool, count: usize) -> Result<Vec<Edit>, &'static str> {
+    fn open_line(
+        &mut self,
+        above: bool,
+        count: usize,
+        continue_comment: bool,
+    ) -> Result<Vec<Edit>, &'static str> {
         const ERROR: &str = "Not enough memory to open the selected lines";
         let text = self.doc.slice(..);
         let ending = self.line_ending.as_str();
@@ -616,7 +811,7 @@ impl Session {
             };
             let (mut prefix, token) =
                 self.indent_and_comment_for_newline(current_line, preceding_line, insert_at);
-            if let Some(token) = token {
+            if let Some(token) = token.filter(|_| continue_comment) {
                 prefix.push_str(token);
                 prefix.push(' ');
             }
@@ -640,6 +835,227 @@ impl Session {
         self.mode = Mode::Insert;
         self.appending = false;
         Ok(self.edit(transaction))
+    }
+
+    // The browser enters text and composes input methods, so only the result is known.
+    fn record_typed(&mut self, transaction: &Transaction) {
+        let cursor = self.selection.primary().cursor(self.doc.slice(..));
+        let Some((from, to, insert)) = transaction
+            .changes_iter()
+            .find(|&(from, to, _)| from <= cursor && cursor <= to)
+        else {
+            return;
+        };
+        let events = &mut self.last_insert.events;
+        let mut before = cursor - from;
+        let after = to - cursor;
+        while before > 0 && matches!(events.last(), Some(InsertEvent::Typed(_))) {
+            events.pop();
+            before -= 1;
+        }
+        if before + after > 0 {
+            events.push(InsertEvent::Delete { before, after });
+        }
+        events.extend(
+            insert
+                .iter()
+                .flat_map(|text| text.chars())
+                .map(InsertEvent::Typed),
+        );
+    }
+
+    // Adapted from helix-term::commands::insert::insert_char (MPL-2.0).
+    fn insert_char(&mut self, ch: char) {
+        let transaction = self
+            .auto_pairs
+            .as_ref()
+            .and_then(|pairs| auto_pairs::hook(&self.doc, &self.selection, ch, pairs))
+            .unwrap_or_else(|| {
+                let cursors = self.selection.clone().cursors(self.doc.slice(..));
+                Transaction::insert(&self.doc, &cursors, ch.to_string().into())
+            });
+        self.edit(transaction);
+    }
+
+    // Adapted from the repeat operator in helix-term::ui::editor (MPL-2.0). The first
+    // command runs without its count or register, and all repeats are one undo step.
+    fn repeat_insert(&mut self, count: usize) -> Action {
+        let before = self.doc.clone();
+        // hx keeps a selected register for the next command.
+        let register = self.register.take();
+        let mut sticky_view = self.pending_key.take();
+        let last = std::mem::replace(
+            &mut self.last_insert,
+            LastInsert {
+                command: String::new(),
+                events: Vec::new(),
+            },
+        );
+        self.replay = Some(Transaction::new(&self.doc));
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        for _ in 0..count {
+            let entered = self.key(&last.command);
+            action.include(entered);
+            for event in &last.events {
+                let step = self.replay_event(event, &mut sticky_view);
+                action.include(step);
+            }
+        }
+        if let Some(replay) = self.replay.take() {
+            action.changes = encode_edits(&before, &replay);
+        }
+        if self.mode != Mode::Insert {
+            self.commit_history();
+        }
+        self.last_insert = last;
+        self.pending_key = sticky_view;
+        self.register = register;
+        action
+    }
+
+    fn replay_event(
+        &mut self,
+        event: &InsertEvent,
+        sticky_view: &mut Option<PendingKey>,
+    ) -> Action {
+        let mut action = Action::default();
+        let (key, typed) = match event {
+            InsertEvent::Key(key) => {
+                let mut chars = key.chars();
+                let typed = chars.next().filter(|_| chars.next().is_none());
+                (key.clone(), typed)
+            }
+            InsertEvent::Typed(ch) => (ch.to_string(), Some(*ch)),
+            &InsertEvent::Delete { before, after } => {
+                let text = self.doc.slice(..);
+                let transaction =
+                    Transaction::delete_by_selection(&self.doc, &self.selection, |range| {
+                        let cursor = range.cursor(text);
+                        let end = (cursor + after).min(text.len_chars());
+                        (cursor.saturating_sub(before), end)
+                    });
+                self.edit(transaction);
+                return action;
+            }
+        };
+        if key == "Escape" {
+            *sticky_view = None;
+            return self.key("Escape");
+        }
+        if sticky_view.is_some() {
+            // hx looks up repeated keys in the sticky view keys, not in Insert mode.
+            let key = if key == " " { "Space" } else { key.as_str() };
+            if matches!(key, "/" | "?" | "n" | "N") {
+                let mode = std::mem::replace(&mut self.mode, Mode::Normal);
+                action = self.key(key);
+                self.mode = mode;
+                return action;
+            }
+            if is_view_key(key) {
+                self.view_key(key, 1, &mut action);
+                return action;
+            }
+        } else {
+            action = self.insert_key(&key);
+            if action.handled {
+                return action;
+            }
+        }
+        if let Some(ch) = typed {
+            self.insert_char(ch);
+        }
+        action
+    }
+
+    fn is_pair(&self, open: char, close: char) -> bool {
+        self.auto_pairs
+            .as_ref()
+            .and_then(|pairs| pairs.get(open))
+            .is_some_and(|pair| pair.open == open && pair.close == close)
+    }
+
+    // Adapted from helix-term::commands::insert::smart_tab (MPL-2.0).
+    fn insert_tab(&mut self, smart: bool, action: &mut Action) {
+        let text = self.doc.slice(..);
+        let indenting = self.selection.iter().all(|range| {
+            let start = text.line_to_char(range.cursor_line(text));
+            let prefix = text.slice(start..range.cursor(text));
+            prefix.chars().all(char::is_whitespace)
+        });
+        if smart && self.smart_tab && !indenting {
+            #[cfg(target_os = "wasi")]
+            if self.syntax.is_some()
+                && let Some(motion) = SyntaxSelectionMotion::from_key("Alt-e", false)
+            {
+                self.apply_motion(RepeatableMotion::SyntaxSelection(motion), 1, action);
+            }
+            return;
+        }
+        let cursors = self.selection.clone().cursors(text);
+        let indent = self.indent_style.as_str().into();
+        action.changes = self.edit(Transaction::insert(&self.doc, &cursors, indent));
+    }
+
+    // Adapted from helix-term's insert keymap (MPL-2.0). The browser enters other
+    // text, so that input methods and mobile keyboards keep working.
+    fn insert_key(&mut self, key: &str) -> Action {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        action.changes = match key {
+            "Enter" | "Ctrl-j" => self.insert_newline(),
+            "Backspace" | "Shift-Backspace" | "Ctrl-h" => {
+                self.delete_in_insert(Direction::Backward, InsertDeletion::Grapheme)
+            }
+            "Delete" | "Ctrl-d" => {
+                self.delete_in_insert(Direction::Forward, InsertDeletion::Grapheme)
+            }
+            "Ctrl-w" | "Alt-Backspace" => {
+                self.delete_in_insert(Direction::Backward, InsertDeletion::Word)
+            }
+            "Alt-d" | "Alt-Delete" => {
+                self.delete_in_insert(Direction::Forward, InsertDeletion::Word)
+            }
+            "Ctrl-u" => self.delete_in_insert(Direction::Backward, InsertDeletion::Line),
+            "Ctrl-k" => self.delete_in_insert(Direction::Forward, InsertDeletion::Line),
+            _ => {
+                match key {
+                    "Tab" | "Shift-Tab" => self.insert_tab(key == "Tab", &mut action),
+                    "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
+                        self.arrow_key(key, 1);
+                        self.normalize();
+                    }
+                    "Home" => self.goto_key("h", None),
+                    "End" => {
+                        let text = self.doc.slice(..);
+                        self.selection = self.selection.clone().transform(|range| {
+                            let end = line_end_char_index(&text, range.cursor_line(text));
+                            range.put_cursor(text, end, false)
+                        });
+                    }
+                    "PageUp" | "PageDown" => self.view_key(key, 1, &mut action),
+                    "Ctrl-s" => self.commit_history(),
+                    _ => {
+                        let mut chars = key.chars();
+                        let typed = chars.next().filter(|_| chars.next().is_none());
+                        let Some(pair) =
+                            typed.zip(self.auto_pairs.as_ref()).and_then(|(ch, pairs)| {
+                                auto_pairs::hook(&self.doc, &self.selection, ch, pairs)
+                            })
+                        else {
+                            return Action::default();
+                        };
+                        action.changes = self.edit(pair);
+                    }
+                }
+                return action;
+            }
+        };
+        action
     }
 
     // Adapted from helix-term::commands::insert::insert_newline (MPL-2.0).
@@ -667,7 +1083,7 @@ impl Session {
                         None
                     } else if text
                         .get_char(cursor)
-                        .is_some_and(|next| DEFAULT_PAIRS.contains(&(text.char(cursor - 1), next)))
+                        .is_some_and(|next| self.is_pair(text.char(cursor - 1), next))
                     {
                         insert.push_str(self.indent_style.as_str());
                         Some(indent)
@@ -731,7 +1147,7 @@ impl Session {
         let paired = range.is_single_grapheme(text)
             && text
                 .get_char(cursor)
-                .is_some_and(|next| DEFAULT_PAIRS.contains(&(text.char(cursor - 1), next)));
+                .is_some_and(|next| self.is_pair(text.char(cursor - 1), next));
         let end = if paired {
             graphemes::next_grapheme_boundary(text, cursor)
         } else {
@@ -836,7 +1252,23 @@ impl Session {
         self.indent_style.as_str().repeat(levels)
     }
 
-    fn key(&mut self, key: &str, viewport: Option<Viewport>, window: Option<Window>) -> Action {
+    fn key(&mut self, key: &str) -> Action {
+        let inserting = self.mode == Mode::Insert;
+        let action = self.run_key(key);
+        if action.handled && self.replay.is_none() {
+            if inserting {
+                self.last_insert.events.push(InsertEvent::Key(key.into()));
+            } else if self.mode == Mode::Insert {
+                self.last_insert = LastInsert {
+                    command: key.into(),
+                    events: Vec::new(),
+                };
+            }
+        }
+        action
+    }
+
+    fn run_key(&mut self, key: &str) -> Action {
         let key_value = unmodified_key(key);
         if matches!(
             key_value,
@@ -852,9 +1284,14 @@ impl Session {
             ..Action::default()
         };
         if key == "Escape" {
+            // Leaving the sticky view keys also runs the usual Escape.
+            if matches!(self.pending_key, Some(PendingKey::View { sticky: true })) {
+                self.pending_key = None;
+            }
             if self.pending_key.is_some() {
                 self.cancel_pending_key();
                 self.count = None;
+                self.register = None;
                 return action;
             }
             action.changes = self.normal_mode();
@@ -865,25 +1302,17 @@ impl Session {
             return action;
         }
         if self.mode == Mode::Insert {
-            action.changes = match key {
-                "Enter" | "Ctrl-j" => self.insert_newline(),
-                "Backspace" | "Shift-Backspace" | "Ctrl-h" => {
-                    self.delete_in_insert(Direction::Backward, InsertDeletion::Grapheme)
-                }
-                "Delete" | "Ctrl-d" => {
-                    self.delete_in_insert(Direction::Forward, InsertDeletion::Grapheme)
-                }
-                "Ctrl-w" | "Alt-Backspace" => {
-                    self.delete_in_insert(Direction::Backward, InsertDeletion::Word)
-                }
-                "Alt-d" | "Alt-Delete" => {
-                    self.delete_in_insert(Direction::Forward, InsertDeletion::Word)
-                }
-                "Ctrl-u" => self.delete_in_insert(Direction::Backward, InsertDeletion::Line),
-                "Ctrl-k" => self.delete_in_insert(Direction::Forward, InsertDeletion::Line),
-                _ => return Action::default(),
-            };
-            return action;
+            return self.insert_key(key);
+        }
+        if key == "."
+            && !self.awaiting_register
+            && matches!(
+                self.pending_key,
+                None | Some(PendingKey::View { sticky: true })
+            )
+        {
+            let count = self.count.take().unwrap_or(1);
+            return self.repeat_insert(count);
         }
         if !self.awaiting_register
             && matches!(
@@ -891,6 +1320,10 @@ impl Session {
                 None | Some(
                     PendingKey::Bracket(_)
                         | PendingKey::Goto
+                        | PendingKey::Space
+                        | PendingKey::Window
+                        | PendingKey::NewSplit
+                        | PendingKey::View { .. }
                         | PendingKey::Match(MatchPrefix::Start)
                 )
             )
@@ -932,10 +1365,37 @@ impl Session {
                 }
                 PendingKey::Goto => {
                     let count = self.count.take();
-                    if let Some(window) = window.filter(|_| matches!(key, "t" | "c" | "b" | "w")) {
-                        self.goto_window(key, count.unwrap_or(1), window, &mut action);
+                    if matches!(key, "t" | "c" | "b" | "w") {
+                        self.goto_window(key, count.unwrap_or(1), &mut action);
+                    } else if let Some(name) = goto_host_command(key) {
+                        action.effect = Some(host_command(name, count));
                     } else {
-                        self.goto_key(key, count, viewport);
+                        self.goto_key(key, count);
+                    }
+                }
+                PendingKey::Space => action = self.space_key(key),
+                PendingKey::Window if key == "n" => {
+                    self.pending_key = Some(PendingKey::NewSplit);
+                }
+                PendingKey::Window | PendingKey::NewSplit => {
+                    let count = self.count.take();
+                    self.register = None;
+                    let name = if matches!(pending, PendingKey::Window) {
+                        window_command(key)
+                    } else {
+                        new_split_command(key)
+                    };
+                    action.effect = name.map(|name| host_command(name, count));
+                }
+                PendingKey::View { sticky } => {
+                    if matches!(key, "/" | "?" | "n" | "N") {
+                        action = self.key(key);
+                    } else {
+                        let count = self.count.take().unwrap_or(1);
+                        self.view_key(key, count, &mut action);
+                    }
+                    if sticky {
+                        self.pending_key = Some(PendingKey::View { sticky });
                     }
                 }
                 PendingKey::Find(motion) => self.finish_find(motion, key_value, &mut action),
@@ -990,21 +1450,27 @@ impl Session {
         }
         match key {
             "h" | "l" | "j" | "k" | "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
-                let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
-                    Direction::Forward
-                } else {
-                    Direction::Backward
-                };
-                let motion = if matches!(key, "j" | "k" | "ArrowDown" | "ArrowUp") {
-                    CursorMotion::VisualLine
-                } else {
-                    CursorMotion::Horizontal
-                };
-                self.move_cursor(motion, direction, count, viewport);
+                self.arrow_key(key, count);
             }
             "g" => {
                 self.count = count_prefix;
                 self.pending_key = Some(PendingKey::Goto);
+            }
+            "Space" | "Ctrl-w" => {
+                self.count = count_prefix;
+                self.register = explicit_register;
+                self.pending_key = Some(if key == "Space" {
+                    PendingKey::Space
+                } else {
+                    PendingKey::Window
+                });
+            }
+            "z" | "Z" => {
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::View { sticky: key == "Z" });
+            }
+            "Ctrl-b" | "PageUp" | "Ctrl-f" | "PageDown" | "Ctrl-u" | "Ctrl-d" => {
+                self.view_key(key, count, &mut action);
             }
             "[" | "]" => {
                 let direction = if key == "]" {
@@ -1020,8 +1486,8 @@ impl Session {
                     self.goto_line(line - 1, false);
                 }
             }
-            "Home" => self.goto_key("h", None, viewport),
-            "End" => self.goto_key("l", None, viewport),
+            "Home" => self.goto_key("h", None),
+            "End" => self.goto_key("l", None),
             "f" | "t" | "F" | "T" => {
                 self.pending_key = Some(PendingKey::Find(CharacterMotion::new(
                     key,
@@ -1109,25 +1575,28 @@ impl Session {
                     .set_primary_index((self.selection.primary_index() + shift) % len);
             }
             "v" => {
-                self.mode = if self.mode == Mode::Select {
-                    Mode::Normal
+                if self.mode == Mode::Select {
+                    self.mode = Mode::Normal;
                 } else {
-                    Mode::Select
+                    // Selections at the end of the document are also one character wide.
+                    let text = self.doc.slice(..);
+                    self.selection = self.selection.clone().transform(|range| {
+                        if range.is_empty() && range.head == text.len_chars() {
+                            let start = graphemes::prev_grapheme_boundary(text, range.anchor);
+                            Range::new(start, range.head)
+                        } else {
+                            range
+                        }
+                    });
+                    self.mode = Mode::Select;
                 }
             }
             "i" | "a" => action.changes = self.insert(key == "a"),
             "r" => self.pending_key = Some(PendingKey::Replace),
-            "R" => {
-                self.normal_mode();
-                if matches!(register.as_str(), "+" | "*") {
-                    action.effect = Some(self.read_clipboard(ClipboardEdit::Replace, count));
-                } else if let Some(values) = self.registers.get(&register).cloned() {
-                    return self.replace_from_register(&values, count);
-                }
-            }
+            "R" => return self.replace_with_yanked(register, count),
             "~" | "`" | "Alt-`" => action.changes = self.change_case(key),
             "I" | "A" => action.changes = self.insert_at_line_boundary(key == "A"),
-            "o" | "O" => match self.open_line(key == "O", count) {
+            "o" | "O" => match self.open_line(key == "O", count, true) {
                 Ok(changes) => action.changes = changes,
                 Err(message) => action.message = Some(message.into()),
             },
@@ -1135,15 +1604,7 @@ impl Session {
                 self.count = count_prefix;
                 self.pending_key = Some(PendingKey::Match(MatchPrefix::Start));
             }
-            "Ctrl-c" => {
-                let edit = helix_core::comment::toggle_line_comments(
-                    &self.doc,
-                    &self.selection,
-                    self.line_comment.as_deref(),
-                );
-                action.changes = self.edit(edit);
-                self.normal_mode();
-            }
+            "Ctrl-c" => action.changes = self.toggle_comments("c"),
             "*" | "Alt-*" => {
                 let register = explicit_register.unwrap_or_else(|| "/".into());
                 let pattern = search_pattern(self.doc.slice(..), &self.selection, key == "*");
@@ -1187,6 +1648,7 @@ impl Session {
                 self.pending_prompt = Some(PendingPrompt {
                     kind,
                     selection: self.selection.clone(),
+                    top: self.frame.as_ref().map(|frame| frame.top),
                     register,
                 });
                 action.effect = Some(Effect::Prompt { kind });
@@ -1212,6 +1674,9 @@ impl Session {
             }
             "y" | "d" | "c" | "Alt-d" | "Alt-c" => {
                 if !key.starts_with("Alt-") {
+                    if key == "y" {
+                        action.message = Some(self.yank_message(&register));
+                    }
                     action.registers_changed = register != "_";
                     action.effect = self.yank(register);
                 }
@@ -1221,6 +1686,8 @@ impl Session {
                         Transaction::delete_by_selection(&self.doc, &self.selection, |r| {
                             (r.from(), r.to())
                         });
+                    let before = self.doc.clone();
+                    let whole_lines = changing && selects_whole_lines(&before, &self.selection);
                     if changing {
                         self.mode = Mode::Insert;
                     }
@@ -1228,21 +1695,28 @@ impl Session {
                     if changing {
                         self.appending = false;
                     }
+                    if whole_lines {
+                        if let Err(message) = self.open_line(true, count, false) {
+                            action.message = Some(message.into());
+                        }
+                        if self.replay.is_none()
+                            && let Some((_, transaction)) = &self.pending_history
+                        {
+                            action.changes = encode_edits(&before, transaction);
+                        }
+                    }
                 }
                 if !changing {
                     self.normal_mode();
                 }
             }
             "p" | "P" => {
-                let after = key == "p";
-                let mode = self.mode;
-                self.normal_mode();
-                if matches!(register.as_str(), "+" | "*") {
-                    action.effect =
-                        Some(self.read_clipboard(ClipboardEdit::Paste { after, mode }, count));
-                } else if let Some(values) = self.registers.get(&register).cloned() {
-                    return self.paste(&values, after, count, mode);
-                }
+                let at = if key == "p" {
+                    PasteAt::After
+                } else {
+                    PasteAt::Before
+                };
+                return self.paste_yanked(register, at, count);
             }
             "u" | "U" | "Alt-u" | "Alt-U" => self.travel_history(key, count, &mut action),
             _ => return Action::default(),
@@ -1300,17 +1774,28 @@ impl Session {
             .unwrap_or_default()
             .saturating_mul(10)
             .saturating_add(usize::from(digit - b'0'));
-        self.count = Some(count);
+        // hx ignores digits that would make the count larger than this.
+        if count <= 100_000_000 {
+            self.count = Some(count);
+        }
         true
     }
 
-    fn move_cursor(
-        &mut self,
-        motion: CursorMotion,
-        direction: Direction,
-        count: usize,
-        viewport: Option<Viewport>,
-    ) {
+    fn arrow_key(&mut self, key: &str, count: usize) {
+        let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
+            Direction::Forward
+        } else {
+            Direction::Backward
+        };
+        let motion = if matches!(key, "j" | "k" | "ArrowDown" | "ArrowUp") {
+            CursorMotion::VisualLine
+        } else {
+            CursorMotion::Horizontal
+        };
+        self.move_cursor(motion, direction, count);
+    }
+
+    fn move_cursor(&mut self, motion: CursorMotion, direction: Direction, count: usize) {
         let behavior = if self.mode == Mode::Select {
             Movement::Extend
         } else {
@@ -1321,17 +1806,6 @@ impl Session {
             CursorMotion::VisualLine => movement::move_vertically_visual,
             CursorMotion::LogicalLine => movement::move_vertically,
         };
-        let mut format = helix_core::doc_formatter::TextFormat::default();
-        if let Some(viewport) = viewport {
-            let columns = viewport.columns.max(4);
-            format.soft_wrap = viewport.wrap && columns > 10;
-            format.viewport_width = columns;
-            format.tab_width = viewport.tab_width.max(1);
-            format.max_wrap = 20.min(columns / 4);
-            format.max_indent_retain = 40.min(columns * 2 / 5);
-            format.wrap_indicator = "↪ ".into();
-            format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
-        }
         self.selection = self.selection.clone().transform(|range| {
             motion(
                 self.doc.slice(..),
@@ -1339,14 +1813,14 @@ impl Session {
                 direction,
                 count,
                 behavior,
-                &format,
+                &self.format,
                 &mut Default::default(),
             )
         });
     }
 
     // Adapted from helix-term's goto commands (MPL-2.0).
-    fn goto_key(&mut self, key: &str, count: Option<usize>, viewport: Option<Viewport>) {
+    fn goto_key(&mut self, key: &str, count: Option<usize>) {
         let extend = self.mode == Mode::Select;
         let count = count.unwrap_or(1);
         match key {
@@ -1369,7 +1843,6 @@ impl Session {
                     Direction::Backward
                 },
                 count,
-                viewport,
             ),
             "h" | "l" | "s" | "|" => {
                 let text = self.doc.slice(..);
@@ -1416,12 +1889,188 @@ impl Session {
         }
     }
 
-    // Adapted from helix-term's goto_window (MPL-2.0). The host measures its
-    // visible rows, including wrapped rows and the current scroll position.
-    fn goto_window(&mut self, key: &str, count: usize, window: Window, action: &mut Action) {
-        let Some(last) = window.rows.len().checked_sub(1) else {
+    fn view(&self, height: usize) -> View<'_> {
+        View {
+            text: self.doc.slice(..),
+            format: &self.format,
+            height: height.max(1),
+            scrolloff: self.scrolloff,
+        }
+    }
+
+    fn primary_cursor(&self) -> usize {
+        self.selection.primary().cursor(self.doc.slice(..))
+    }
+
+    fn open_frame(&self, window: Window) -> Option<Frame> {
+        let first = char_offset(&self.doc, *window.rows.first()?).ok()?;
+        // A host may stop scrolling at the end of the document, but Helix does not.
+        let top = self
+            .requested_top
+            .filter(|&top| window.at_end && top > first)
+            .map_or(first, |top| {
+                self.view(window.height)
+                    .keep_visible(top, self.primary_cursor())
+            });
+        Some(Frame {
+            top,
+            left: window.left,
+            shown: top,
+            shifted: false,
+            window,
+        })
+    }
+
+    /// Follow an edit as Document::apply does in helix-view.
+    fn map_view(&mut self, transaction: &Transaction) {
+        let changes = transaction.changes();
+        if changes.is_empty() {
+            return;
+        }
+        let map = |pos: usize| changes.map_pos(pos, Assoc::Before);
+        self.requested_top = self.requested_top.map(map);
+        if let Some(frame) = &mut self.frame {
+            let shown = map(frame.shown);
+            frame.shifted |= shown != frame.shown;
+            frame.shown = shown;
+            frame.top = map(frame.top);
+        }
+        if let Some(prompt) = &mut self.pending_prompt {
+            prompt.selection = prompt.selection.clone().map(changes);
+            prompt.top = prompt.top.map(map);
+        }
+    }
+
+    // hx keeps the cursor inside the scroll margins after every key.
+    fn close_frame(&mut self, action: &mut Action) {
+        let Some(mut frame) = self.frame.take() else {
             return;
         };
+        let cursor = self.primary_cursor();
+        let top = self
+            .view(frame.window.height)
+            .keep_visible(frame.top, cursor);
+        self.requested_top = Some(top);
+        let mut scroll = action.scroll.take().unwrap_or_default();
+        if top != frame.shown || frame.shifted {
+            scroll.top = Some(self.doc.char_to_utf16_cu(top));
+        }
+        if let Some(left) = scroll.left {
+            frame.left = Some(left);
+        }
+        if let Some(shown) = frame.left.filter(|_| !self.format.soft_wrap) {
+            let width = usize::from(self.format.viewport_width);
+            let left = keep_column_visible(shown, self.cursor_column(), width, self.scrolloff);
+            if left != shown {
+                scroll.left = Some(left);
+            }
+        }
+        if scroll.top.is_some() || scroll.left.is_some() {
+            action.scroll = Some(scroll);
+        }
+    }
+
+    fn cursor_column(&self) -> usize {
+        let text = self.doc.slice(..);
+        let cursor = self.primary_cursor();
+        let line = text.line_to_char(text.char_to_line(cursor));
+        helix_core::visual_offset_from_block(text, line, cursor, &self.format, &Default::default())
+            .0
+            .col
+    }
+
+    // Adapted from helix-view's ensure_cursor_in_view_center (MPL-2.0).
+    fn center_hidden_cursor(&mut self) {
+        let Some((top, height)) = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.top, frame.window.height))
+        else {
+            return;
+        };
+        let cursor = self.primary_cursor();
+        let view = self.view(height);
+        let hidden = View {
+            scrolloff: 0,
+            ..view
+        }
+        .keep_visible(top, cursor)
+            != top;
+        if hidden {
+            let top = view.row_start(cursor, -((view.height as isize - 1) / 2));
+            self.scroll_to(top);
+        }
+    }
+
+    fn scroll_to(&mut self, top: usize) {
+        if let Some(frame) = &mut self.frame {
+            frame.top = top;
+        }
+    }
+
+    // Adapted from helix-term's page, scroll and align_view commands (MPL-2.0).
+    fn view_key(&mut self, key: &str, count: usize, action: &mut Action) {
+        if key == "m" {
+            if !self.format.soft_wrap {
+                let half = usize::from(self.format.viewport_width) / 2;
+                action.scroll = Some(Scroll {
+                    top: None,
+                    left: Some(self.cursor_column().saturating_sub(half)),
+                });
+            }
+            return;
+        }
+        let Some((top, height)) = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.top, frame.window.height))
+        else {
+            return;
+        };
+        let view = self.view(height);
+        let last_row = view.height - 1;
+        let align = match key {
+            "z" | "c" => Some(last_row / 2),
+            "t" => Some(0),
+            "b" => Some(last_row),
+            _ => None,
+        };
+        if let Some(above) = align {
+            let top = view.row_start(self.primary_cursor(), -(above as isize));
+            self.scroll_to(top);
+            return;
+        }
+        let half = view.height / 2;
+        let (direction, rows, cursor_follows) = match key {
+            "k" | "ArrowUp" => (Direction::Backward, count, false),
+            "j" | "ArrowDown" => (Direction::Forward, count, false),
+            "Ctrl-b" | "PageUp" => (Direction::Backward, view.height, false),
+            "Ctrl-f" | "PageDown" => (Direction::Forward, view.height, false),
+            "Ctrl-u" | "Backspace" => (Direction::Backward, half, true),
+            "Ctrl-d" | "Space" => (Direction::Forward, half, true),
+            _ => return,
+        };
+        let mut selection = self.selection.clone();
+        let top = view.scroll(
+            top,
+            &mut selection,
+            direction,
+            rows,
+            cursor_follows,
+            self.mode == Mode::Select,
+        );
+        self.selection = selection;
+        self.normalize();
+        self.scroll_to(top);
+    }
+
+    // Adapted from helix-term's goto_window (MPL-2.0). The host measures its
+    // visible rows, including wrapped rows and the current scroll position.
+    fn goto_window(&mut self, key: &str, count: usize, action: &mut Action) {
+        let Some(window) = self.frame.as_ref().map(|frame| &frame.window) else {
+            return;
+        };
+        let last = window.rows.len() - 1;
         let text = self.doc.slice(..);
         if key == "w" {
             let Ok(first) = char_offset(&self.doc, window.rows[0]) else {
@@ -2025,7 +2674,13 @@ impl Session {
         let Some(prompt) = self.pending_prompt.take() else {
             return action;
         };
-        self.selection = prompt.selection.clone();
+        if matches!(prompt.kind, PromptKind::GlobalSearch) && !matches!(phase, PromptPhase::Submit)
+        {
+            if matches!(phase, PromptPhase::Update) {
+                self.pending_prompt = Some(prompt);
+            }
+            return action;
+        }
         // Submitting an empty prompt repeats the newest entry in its register.
         let query = if matches!(phase, PromptPhase::Submit) && query.is_empty() {
             self.registers
@@ -2036,8 +2691,31 @@ impl Session {
         } else {
             query
         };
-        if !matches!(phase, PromptPhase::Cancel) && !query.is_empty() {
-            if let Some(regex) = search_regex(&query) {
+        if matches!(prompt.kind, PromptKind::GlobalSearch) {
+            if !query.is_empty() {
+                self.push_register(&prompt.register, query.clone());
+                action.registers_changed = true;
+                action.effect = Some(Effect::Command {
+                    name: "global_search",
+                    count: 1,
+                    args: vec![query],
+                });
+            }
+            return action;
+        }
+        let regex = search_regex(&query);
+        let cancelled = matches!(phase, PromptPhase::Cancel);
+        // An emptied prompt keeps showing its last preview, as in hx.
+        if cancelled || !query.is_empty() {
+            self.selection = prompt.selection.clone();
+        }
+        if (cancelled || regex.is_none())
+            && let Some(top) = prompt.top
+        {
+            self.scroll_to(top);
+        }
+        if !cancelled && !query.is_empty() {
+            if let Some(regex) = regex {
                 match prompt.kind {
                     PromptKind::Search | PromptKind::BackwardSearch => {
                         self.find_match(
@@ -2076,6 +2754,7 @@ impl Session {
                             action.message = Some("no selections remaining".into());
                         }
                     }
+                    PromptKind::GlobalSearch => {}
                 }
                 if matches!(phase, PromptPhase::Submit) {
                     // hx does not store a repeated entry twice in a row.
@@ -2135,6 +2814,7 @@ impl Session {
                 .replace(self.selection.primary_index(), range)
         };
         self.normalize();
+        self.center_hidden_cursor();
         true
     }
 
@@ -2162,15 +2842,166 @@ impl Session {
         effect
     }
 
-    fn read_clipboard(&mut self, edit: ClipboardEdit, count: usize) -> Effect {
+    fn yank_message(&self, register: &str) -> String {
+        let count = self.selection.len();
+        let plural = if count == 1 { "" } else { "s" };
+        format!("yanked {count} selection{plural} to register {register}")
+    }
+
+    fn paste_yanked(&mut self, register: String, at: PasteAt, count: usize) -> Action {
+        let mode = self.mode;
+        self.normal_mode();
+        if matches!(register.as_str(), "+" | "*") {
+            let edit = ClipboardEdit::Paste { at, mode };
+            return self.read_clipboard(register, edit, count);
+        }
+        let values = self.registers.get(&register).cloned().unwrap_or_default();
+        self.paste(&values, at, count, mode)
+    }
+
+    fn replace_with_yanked(&mut self, register: String, count: usize) -> Action {
+        self.normal_mode();
+        if matches!(register.as_str(), "+" | "*") {
+            return self.read_clipboard(register, ClipboardEdit::Replace, count);
+        }
+        let values = self.registers.get(&register).cloned().unwrap_or_default();
+        self.replace_from_register(&values, count)
+    }
+
+    // Adapted from helix-term's space keymap and clipboard commands (MPL-2.0).
+    fn space_key(&mut self, key: &str) -> Action {
+        let count_prefix = self.count.take();
+        let count = count_prefix.unwrap_or(1);
+        let register = self.register.take();
+        let clipboard = || "+".to_owned();
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        match key {
+            "y" => {
+                action.message = Some(self.yank_message("+"));
+                action.registers_changed = true;
+                action.effect = self.yank(clipboard());
+                self.normal_mode();
+            }
+            "Y" => {
+                let range = self.selection.primary();
+                let text = range.fragment(self.doc.slice(..)).into_owned();
+                self.registers.insert(clipboard(), vec![text.clone()]);
+                action.message = Some("yanked primary selection to register +".into());
+                action.registers_changed = true;
+                action.effect = Some(Effect::WriteClipboard { text });
+                self.normal_mode();
+            }
+            "p" => return self.paste_yanked(clipboard(), PasteAt::After, count),
+            "P" => return self.paste_yanked(clipboard(), PasteAt::Before, count),
+            "R" => return self.replace_with_yanked(clipboard(), count),
+            "c" | "C" | "Alt-c" => action.changes = self.toggle_comments(key),
+            "/" => {
+                let register = register.unwrap_or_else(|| "/".into());
+                let kind = PromptKind::GlobalSearch;
+                self.last_search_register = register.clone();
+                self.pending_prompt = Some(PendingPrompt {
+                    kind,
+                    selection: self.selection.clone(),
+                    top: None,
+                    register,
+                });
+                action.effect = Some(Effect::Prompt { kind });
+            }
+            "w" => {
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::Window);
+            }
+            _ => {
+                action.effect =
+                    space_host_command(key).map(|name| host_command(name, count_prefix));
+            }
+        }
+        action
+    }
+
+    // Adapted from helix-term::commands::{toggle_comments, toggle_line_comments,
+    // toggle_block_comments} (MPL-2.0).
+    fn toggle_comments(&mut self, key: &str) -> Vec<Edit> {
+        let (doc, selection) = (&self.doc, &self.selection);
+        let line = self.line_comment.as_deref();
+        let default_tokens = [BlockCommentToken::default()];
+        let has_block = self.block_comments.is_some();
+        let block = self.block_comments.as_deref().unwrap_or(&default_tokens);
+        let text = doc.slice(..);
+        let lines = || comment::split_lines_of_selection(text, selection);
+        let transaction = match key {
+            "Alt-c" if line.is_none() && has_block => {
+                comment::toggle_block_comments(doc, &lines(), block)
+            }
+            "C" if line.is_none() || has_block => {
+                comment::toggle_block_comments(doc, selection, block)
+            }
+            "c" if line.is_none() || has_block => {
+                let lines = lines();
+                let (lines_commented, line_changes) =
+                    comment::find_block_comments(block, text, &lines);
+                let (commented, changes) = comment::find_block_comments(block, text, selection);
+                if lines_commented || (!commented && line.is_none() && has_block) {
+                    comment::create_block_comment_transaction(
+                        doc,
+                        &lines,
+                        lines_commented,
+                        line_changes,
+                    )
+                    .0
+                } else if commented {
+                    comment::create_block_comment_transaction(doc, selection, commented, changes).0
+                } else {
+                    comment::toggle_line_comments(doc, selection, line)
+                }
+            }
+            _ => comment::toggle_line_comments(doc, selection, line),
+        };
+        let changes = self.edit(transaction);
+        self.normal_mode();
+        changes
+    }
+
+    fn read_clipboard(&mut self, register: String, edit: ClipboardEdit, count: usize) -> Action {
         self.next_clipboard = self.next_clipboard.wrapping_add(1);
         let token = self.next_clipboard;
-        self.pending_clipboard = Some(PendingClipboard { token, count, edit });
-        Effect::ReadClipboard { token }
+        self.pending_clipboard = Some(PendingClipboard {
+            register,
+            token,
+            count,
+            edit,
+        });
+        Action {
+            handled: true,
+            effect: Some(Effect::ReadClipboard { token }),
+            ..Action::default()
+        }
+    }
+
+    // Adapted from helix-term::commands::paste_bracketed_value (MPL-2.0).
+    fn paste_text(&mut self, text: String) -> Action {
+        let count = self.count.take().unwrap_or(1);
+        let mode = self.mode;
+        let at = if mode == Mode::Normal {
+            PasteAt::Before
+        } else {
+            PasteAt::Cursor
+        };
+        // A paste is its own undo step, even in Insert mode.
+        self.commit_history();
+        let action = self.paste(&[text], at, count, mode);
+        self.commit_history();
+        if mode == Mode::Select {
+            self.mode = Mode::Normal;
+        }
+        action
     }
 
     // Adapted from helix-term::commands::paste_impl (MPL-2.0).
-    fn paste(&mut self, values: &[String], after: bool, count: usize, mode: Mode) -> Action {
+    fn paste(&mut self, values: &[String], at: PasteAt, count: usize, mode: Mode) -> Action {
         let mut action = Action {
             handled: true,
             ..Action::default()
@@ -2184,14 +3015,17 @@ impl Session {
         let mut ranges = Vec::new();
         let mut transaction =
             Transaction::change_by_selection(&self.doc, &self.selection, |range| {
-                let pos = match (after, linewise) {
-                    (false, true) => self.doc.line_to_char(self.doc.char_to_line(range.from())),
-                    (true, true) => {
+                let pos = match (at, linewise) {
+                    (PasteAt::Before, true) => {
+                        self.doc.line_to_char(self.doc.char_to_line(range.from()))
+                    }
+                    (PasteAt::After, true) => {
                         let line = range.line_range(self.doc.slice(..)).1;
                         self.doc.line_to_char((line + 1).min(self.doc.len_lines()))
                     }
-                    (false, false) => range.from(),
-                    (true, false) => range.to(),
+                    (PasteAt::Before, false) => range.from(),
+                    (PasteAt::After, false) => range.to(),
+                    (PasteAt::Cursor, _) => range.cursor(self.doc.slice(..)),
                 };
                 let value = values
                     .next()
@@ -2279,6 +3113,106 @@ fn decode_edits(doc: &Rope, edits: Vec<Edit>) -> Result<Vec<helix_core::Change>,
         .collect()
 }
 
+fn host_command(name: &'static str, count: Option<usize>) -> Effect {
+    Effect::Command {
+        name,
+        count: count.unwrap_or(1),
+        args: Vec::new(),
+    }
+}
+
+// The key tables below follow helix-term::keymap::default (MPL-2.0).
+fn space_host_command(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "f" => "file_picker",
+        "F" => "file_picker_in_current_directory",
+        "e" => "file_explorer",
+        "E" => "file_explorer_in_current_buffer_directory",
+        "b" => "buffer_picker",
+        "j" => "jumplist_picker",
+        "s" => "symbol_picker",
+        "S" => "workspace_symbol_picker",
+        "d" => "diagnostics_picker",
+        "D" => "workspace_diagnostics_picker",
+        "g" => "changed_file_picker",
+        "a" => "code_action",
+        "'" => "last_picker",
+        "k" => "hover",
+        "r" => "rename_symbol",
+        "h" => "select_references_to_symbol_under_cursor",
+        "?" => "command_palette",
+        _ => return None,
+    })
+}
+
+fn goto_host_command(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "f" => "goto_file",
+        "d" => "goto_definition",
+        "D" => "goto_declaration",
+        "y" => "goto_type_definition",
+        "r" => "goto_reference",
+        "i" => "goto_implementation",
+        "a" => "goto_last_accessed_file",
+        "m" => "goto_last_modified_file",
+        "n" => "goto_next_buffer",
+        "p" => "goto_previous_buffer",
+        _ => return None,
+    })
+}
+
+fn window_command(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "w" | "Ctrl-w" => "rotate_view",
+        "s" | "Ctrl-s" => "hsplit",
+        "v" | "Ctrl-v" => "vsplit",
+        "t" | "Ctrl-t" => "transpose_view",
+        "f" => "goto_file_hsplit",
+        "F" => "goto_file_vsplit",
+        "q" | "Ctrl-q" => "wclose",
+        "o" | "Ctrl-o" => "wonly",
+        "h" | "Ctrl-h" | "ArrowLeft" => "jump_view_left",
+        "j" | "Ctrl-j" | "ArrowDown" => "jump_view_down",
+        "k" | "Ctrl-k" | "ArrowUp" => "jump_view_up",
+        "l" | "Ctrl-l" | "ArrowRight" => "jump_view_right",
+        "H" => "swap_view_left",
+        "J" => "swap_view_down",
+        "K" => "swap_view_up",
+        "L" => "swap_view_right",
+        _ => return None,
+    })
+}
+
+fn new_split_command(key: &str) -> Option<&'static str> {
+    match key {
+        "s" | "Ctrl-s" => Some("hsplit_new"),
+        "v" | "Ctrl-v" => Some("vsplit_new"),
+        _ => None,
+    }
+}
+
+fn is_view_key(key: &str) -> bool {
+    matches!(
+        key,
+        "z" | "c"
+            | "t"
+            | "b"
+            | "m"
+            | "k"
+            | "j"
+            | "ArrowUp"
+            | "ArrowDown"
+            | "Ctrl-b"
+            | "PageUp"
+            | "Ctrl-f"
+            | "PageDown"
+            | "Ctrl-u"
+            | "Backspace"
+            | "Ctrl-d"
+            | "Space"
+    )
+}
+
 fn encode_edits(doc: &Rope, transaction: &Transaction) -> Vec<Edit> {
     transaction
         .changes_iter()
@@ -2299,6 +3233,45 @@ fn repeat_text(text: &str, count: usize) -> Option<String> {
         repeated.push_str(text);
     }
     Some(repeated)
+}
+
+// Adapted from helix-term's selection_is_linewise (MPL-2.0).
+fn selects_whole_lines(doc: &Rope, selection: &Selection) -> bool {
+    let text = doc.slice(..);
+    selection.iter().all(|range| {
+        let (first, last) = range.line_range(text);
+        range.slice(text).len_lines() >= 2
+            && text.line_to_char(first) == range.from()
+            && text.line_to_char((last + 1).min(text.len_lines())) == range.to()
+    })
+}
+
+// Adapted from the horizontal part of offset_coords_to_in_view_center (MPL-2.0).
+fn keep_column_visible(left: usize, column: usize, width: usize, scrolloff: usize) -> usize {
+    let last = (left + width.saturating_sub(1)).saturating_sub(scrolloff.min(width / 2));
+    let margin = scrolloff.min(width.saturating_sub(1) / 2);
+    if column > last {
+        left + column - last
+    } else if column < left + margin {
+        column.saturating_sub(margin)
+    } else {
+        left
+    }
+}
+
+fn text_format(viewport: Option<Viewport>) -> TextFormat {
+    let mut format = TextFormat::default();
+    if let Some(viewport) = viewport {
+        let columns = viewport.columns.max(4);
+        format.soft_wrap = viewport.wrap && columns > 10;
+        format.viewport_width = columns;
+        format.tab_width = viewport.tab_width.max(1);
+        format.max_wrap = 20.min(columns / 4);
+        format.max_indent_retain = 40.min(columns * 2 / 5);
+        format.wrap_indicator = "↪ ".into();
+        format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
+    }
+    format
 }
 
 // Adapted from helix-term's kill_to_line_start (MPL-2.0).

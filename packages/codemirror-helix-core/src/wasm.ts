@@ -4,6 +4,8 @@ import type {
   HelixEngine,
   HelixEngineOptions,
   HelixMode,
+  HelixExternalCommand,
+  HelixHostCommand,
   HelixPromptRequest,
   HelixSelection,
   HelixSnapshot,
@@ -81,25 +83,47 @@ export function loadHelix(options: LoadHelixOptions = {}): Promise<HelixRuntime>
   }));
 }
 
+export interface HelixWindow {
+  height: number;
+  /** Document offsets where the visible rows start. */
+  rows: number[];
+  /** Whether the editor cannot scroll further down. */
+  atEnd?: boolean;
+  /** The first visible column. */
+  left?: number;
+}
+
 export interface WasmEditorAdapter extends HelixEditorAdapter {
   getViewport?(): { columns: number; tabWidth: number; wrap: boolean };
-  getWindow?(): { height: number; rows: number[] } | undefined;
+  /** Measure the visible rows, or only the first one unless `everyRow` is set. */
+  getWindow?(everyRow: boolean): HelixWindow | undefined;
   showJumpLabels?(labels: readonly { at: number; label: string }[]): () => void;
+  /** Put the row starting at `top` and the column `left` at the edges of the view. */
+  scrollWindow?(target: { top?: number; left?: number }): void;
   openCommandPanel?(): void;
+  /** Find a command that `externalCommands` does not define. */
+  getExternalCommand?(name: string): HelixExternalCommand | undefined;
   applyTransaction?(
     changes: readonly HelixChange[],
     selections: readonly HelixSelection[],
     mainIndex: number,
     mode: HelixMode,
-    registers?: Readonly<Record<string, string[]>>,
+    registers: Readonly<Record<string, string[]>> | undefined,
+    /** Where hx draws the primary cursor, if the editor should reveal it. */
+    cursor: number | undefined,
   ): void;
 }
 
 export interface WasmHelixEngine extends HelixEngine {
-  syncChanges(batches: readonly (readonly HelixChange[])[]): void;
+  /** `typed` marks changes that the user entered, which `.` repeats. */
+  syncChanges(batches: readonly (readonly HelixChange[])[], typed?: boolean): void;
   syncSelection(): void;
   resync(): void;
   runCommand(command: string): boolean;
+  /** Paste text as a terminal does, in any mode. */
+  paste(text: string): void;
+  /** Apply the scroll margins after the user edited the text without a key binding. */
+  reveal(): void;
 }
 
 interface Selections {
@@ -119,19 +143,23 @@ type HostEffect =
         | "selection-search"
         | "split-selection"
         | "keep-selections"
-        | "remove-selections";
-    };
+        | "remove-selections"
+        | "global-search";
+    }
+  | { type: "command"; name: HelixHostCommand; count: number; args: string[] };
 
 interface Reply {
   mode: HelixMode;
   selection: Selections;
-  awaitingKey: "goto" | "jump" | "target" | null;
+  cursor?: number;
+  awaitingKey: "goto" | "view" | "space" | "window" | "jump" | "target" | null;
   action: {
     handled: boolean;
     changes: HelixChange[];
     message?: string;
     registersChanged?: boolean;
     effect?: HostEffect;
+    scroll?: { top?: number; left?: number };
   };
 }
 
@@ -140,6 +168,14 @@ interface SessionState {
   selection: Selections;
   registers: Record<string, string[]>;
 }
+
+/** The typable command that does the same as a key, for hosts that only define that. */
+const typableCommands: Partial<Record<HelixHostCommand, string>> = {
+  goto_next_buffer: ":buffer-next",
+  goto_previous_buffer: ":buffer-previous",
+};
+
+const visibleRequests = new Set(["key", "paste", "prompt", "clipboard", "reveal"]);
 
 function sameSelection(a: Selections, b: Selections) {
   return (
@@ -173,14 +209,15 @@ export function measureHelixWindow(
     lineHeight: number;
   },
   positionAt: (y: number) => number | undefined,
-) {
+  everyRow = true,
+): HelixWindow | undefined {
   const { top, bottom, textTop, textBottom, lineHeight } = bounds;
   if (lineHeight <= 0 || bottom <= top) {
     return;
   }
   const height = Math.max(1, Math.floor((bottom - top + 0.5) / lineHeight));
   const rows: number[] = [];
-  for (let i = 0; i < height; i += 1) {
+  for (let i = 0; i < (everyRow ? height : 1); i += 1) {
     const y = Math.max(top, textTop) + i * lineHeight + 0.5;
     if (y >= Math.min(bottom, textBottom)) {
       break;
@@ -191,6 +228,16 @@ export function measureHelixWindow(
     }
   }
   return { height, rows };
+}
+
+/** @internal Scroll the page for an editor that grows with its content instead. */
+export function scrollHelixPage(scroller: Element, y: number) {
+  const { documentElement, defaultView } = scroller.ownerDocument;
+  const { top, bottom } = scroller.getBoundingClientRect();
+  const distance = y - Math.max(0, top);
+  const below = Math.max(0, bottom - documentElement.clientHeight);
+  const above = Math.min(0, top);
+  defaultView?.scrollBy(0, Math.max(above, Math.min(below, distance)));
 }
 
 /** @internal Render a label without moving the text or changing its wrapping. */
@@ -243,6 +290,7 @@ export function createWasmEngine(
         registers,
         defaultRegister: options.config?.["editor.default-yank-register"],
         lineComment: options.config?.["language.line-comment"],
+        blockComments: options.config?.["language.block-comment-tokens"],
         language: options.config?.["editor.language"],
         scrolloff:
           scrolloff !== undefined &&
@@ -251,6 +299,8 @@ export function createWasmEngine(
           scrolloff <= 0xffff
             ? scrolloff
             : undefined,
+        autoPairs: options.config?.["editor.auto-pairs"],
+        smartTab: options.config?.["editor.smart-tab.enable"],
       },
     }) as number;
   let id = open(
@@ -274,12 +324,47 @@ export function createWasmEngine(
   }
 
   function request(payload: object) {
-    const reply = send!({ op: "session", id, request: payload }) as Reply;
+    // Reveal the cursor as hx does, except for edits that the host only reports.
+    const visible = "type" in payload && visibleRequests.has(String(payload.type));
+    const everyRow = awaitingKey === "goto";
+    const reply = send!({
+      op: "session",
+      id,
+      request: {
+        ...payload,
+        ...(visible && {
+          viewport: measureViewport(),
+          window: adapter.getWindow?.(everyRow),
+        }),
+      },
+    }) as Reply;
     awaitingKey = reply.awaitingKey;
     if (awaitingKey !== "jump") {
       clearJumpLabels();
     }
     return reply;
+  }
+
+  function measureViewport() {
+    const measured = adapter.getViewport?.();
+    if (!measured) {
+      return;
+    }
+    const { tabWidth, wrap } = measured;
+    // hx wraps a word that ends at the last column, to leave room for a cursor after
+    // it. A browser does not, as if it had one more column.
+    const columns = measured.columns + (wrap ? 1 : 0);
+    const textWidth = options.config?.["editor.text-width"];
+    const cap =
+      typeof textWidth === "number" &&
+      Number.isFinite(textWidth) &&
+      options.config?.["editor.soft-wrap.wrap-at-text-width"] === true;
+    return {
+      columns: Math.min(32767, Math.max(4, cap ? Math.min(textWidth, columns) : columns)),
+      tabWidth: Math.min(256, Math.max(1, tabWidth)),
+      wrap,
+      wrapAtTextWidth: Boolean(cap && textWidth < columns),
+    };
   }
 
   function clearJumpLabels() {
@@ -317,6 +402,7 @@ export function createWasmEngine(
         selection.mainIndex,
         mode,
         registers,
+        reply.cursor,
       );
     } else {
       adapter.operation(() => {
@@ -338,12 +424,55 @@ export function createWasmEngine(
     if (action.message) {
       options.onStatus?.({ type: "message", message: action.message });
     }
+    if (action.scroll) {
+      adapter.scrollWindow?.(action.scroll);
+    }
     if (action.effect) {
       handleEffect(action.effect);
     }
   }
 
+  function externalCommand(name: string) {
+    const commands = options.externalCommands ?? {};
+    return Object.hasOwn(commands, name)
+      ? commands[name]
+      : adapter.getExternalCommand?.(name);
+  }
+
+  function hostCommand(name: HelixHostCommand) {
+    const typable = typableCommands[name];
+    const handler = externalCommand(name) ?? (typable && externalCommand(typable));
+    if (!handler) {
+      report(`${name} is not available in this editor`);
+    }
+    return handler;
+  }
+
+  function runExternal(
+    handler: HelixExternalCommand,
+    args: readonly string[],
+    count = 1,
+  ) {
+    try {
+      const result = handler({ adapter, engine, mode, count, register: '"' }, args);
+      if (result instanceof Promise) {
+        void result.catch(report);
+      }
+      return result !== false;
+    } catch (error) {
+      report(error);
+      return true;
+    }
+  }
+
   function handleEffect(effect: HostEffect) {
+    if (effect.type === "command") {
+      const handler = hostCommand(effect.name);
+      if (handler) {
+        runExternal(handler, effect.args, effect.count);
+      }
+      return;
+    }
     if (effect.type === "jumpLabels") {
       clearJumpLabels();
       removeJumpLabels = adapter.showJumpLabels?.(effect.labels);
@@ -357,16 +486,26 @@ export function createWasmEngine(
         "split-selection": "split:",
         "keep-selections": "keep:",
         "remove-selections": "remove:",
+        "global-search": "global-search:",
       };
       const sendPrompt = (phase: "update" | "submit" | "cancel", text: string) => {
         if (!destroyed && !suspended) {
           apply(request({ type: "prompt", phase, text }));
         }
       };
+      const kinds = {
+        search: "search",
+        "backward-search": "search",
+        "global-search": "global-search",
+      } as const;
+      if (effect.kind === "global-search" && !hostCommand("global_search")) {
+        sendPrompt("cancel", "");
+        return;
+      }
       options.onPrompt?.({
         kind:
-          effect.kind === "search" || effect.kind === "backward-search"
-            ? "search"
+          effect.kind in kinds
+            ? kinds[effect.kind as keyof typeof kinds]
             : "selection-search",
         label: labels[effect.kind],
         initialValue: "",
@@ -428,14 +567,14 @@ export function createWasmEngine(
     return true;
   }
 
-  function syncChanges(batches: readonly (readonly HelixChange[])[]) {
+  function syncChanges(batches: readonly (readonly HelixChange[])[], typed = false) {
     if (destroyed || suspended) {
       return;
     }
     const selection = getSelection();
     pendingClipboard += 1;
     try {
-      request({ type: "edit", batches, ...selection });
+      request({ type: "edit", batches, typed, ...selection });
       lastSelection = selection;
     } catch (error) {
       recover(error);
@@ -491,28 +630,11 @@ export function createWasmEngine(
           return true;
         }
       }
-      const measured = ["j", "k", "ArrowUp", "ArrowDown"].includes(key)
-        ? adapter.getViewport?.()
-        : undefined;
-      const textWidth = options.config?.["editor.text-width"];
-      const cap =
-        typeof textWidth === "number" &&
-        Number.isFinite(textWidth) &&
-        options.config?.["editor.soft-wrap.wrap-at-text-width"] === true;
-      const viewport = measured && {
-        columns: Math.min(
-          32767,
-          Math.max(4, cap ? Math.min(textWidth, measured.columns) : measured.columns),
-        ),
-        tabWidth: Math.min(256, Math.max(1, measured.tabWidth)),
-        wrap: measured.wrap,
-        wrapAtTextWidth: Boolean(cap && textWidth < measured.columns),
-      };
-      const window =
-        awaitingKey === "goto" && ["t", "c", "b", "w"].includes(key)
-          ? adapter.getWindow?.()
-          : undefined;
-      const reply = request({ type: "key", key, viewport, window });
+      // hx never sees keys such as Cmd-C, which the terminal handles itself.
+      if (/(^|-)Meta-/u.test(key)) {
+        return false;
+      }
+      const reply = request({ type: "key", key });
       if (reply.action.handled) {
         if (key === "Escape") {
           pendingClipboard += 1;
@@ -523,6 +645,29 @@ export function createWasmEngine(
     } catch (error) {
       recover(error);
       return false;
+    }
+  }
+
+  function paste(text: string) {
+    if (destroyed || suspended) {
+      return;
+    }
+    try {
+      syncSelection();
+      pendingClipboard += 1;
+      apply(request({ type: "paste", text }));
+    } catch (error) {
+      recover(error);
+    }
+  }
+
+  function reveal() {
+    if (destroyed || suspended) {
+      return;
+    }
+    const { scroll } = request({ type: "reveal" }).action;
+    if (scroll) {
+      adapter.scrollWindow?.(scroll);
     }
   }
 
@@ -555,6 +700,8 @@ export function createWasmEngine(
     syncChanges,
     syncSelection,
     resync: () => recover("Unexpected editor transaction"),
+    paste,
+    reveal,
     snapshot,
     readRegister: (register) => state().registers[register],
     applyGlobalSnapshot(next) {
@@ -566,22 +713,8 @@ export function createWasmEngine(
     },
     runCommand(command) {
       const [name, ...args] = command.trim().split(/\s+/u);
-      const handler = Object.hasOwn(options.externalCommands ?? {}, name)
-        ? options.externalCommands?.[name]
-        : undefined;
-      if (!handler) {
-        return false;
-      }
-      try {
-        const result = handler({ adapter, engine, mode, count: 1, register: '"' }, args);
-        if (result instanceof Promise) {
-          void result.catch(report);
-        }
-        return result !== false;
-      } catch (error) {
-        report(error);
-        return true;
-      }
+      const handler = externalCommand(name);
+      return handler ? runExternal(handler, args) : false;
     },
     changeTheme,
     destroy() {
@@ -594,6 +727,7 @@ export function createWasmEngine(
   };
   const initial = state();
   lastSelection = getSelection();
+  // Opening an editor must not scroll the page to it.
   apply({
     mode,
     selection: initial.selection,

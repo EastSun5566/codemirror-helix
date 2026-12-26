@@ -346,6 +346,11 @@ export function attachHelix(
       return;
     }
     const handled = engine.handleKey(normalizeHelixKey(event));
+    if (!handled && event.metaKey && engine.getMode() !== "insert") {
+      // Keep browser shortcuts such as Cmd-C without running an editor command.
+      (event as KeyboardEvent & { codemirrorIgnore?: boolean }).codemirrorIgnore = true;
+      return;
+    }
     if (handled || engine.getMode() !== "insert") {
       event.preventDefault();
       event.stopPropagation();

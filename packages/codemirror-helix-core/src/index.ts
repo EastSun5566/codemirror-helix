@@ -21,6 +21,7 @@ export type {
   HelixEngineOptions,
   HelixExternalCommand,
   HelixMode,
+  HelixHostCommand,
   HelixPromptRequest,
   HelixScrollCommand,
   HelixSelection,

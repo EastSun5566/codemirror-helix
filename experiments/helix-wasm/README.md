@@ -19,8 +19,23 @@ selection, edits, history, search and text objects covered by the parity suite.
 Try `2xJ` to join two lines or `o` to open an indented line below the selection.
 Use `C` to copy a selection onto the next line, `K` or `Alt-K` to keep or remove
 selections by regex, and `&` to align them.
+Use `Ctrl-d` and `Ctrl-u` to move by half a page, and `zt`, `zz` or `zb` to place the
+current row. As in hx, the cursor keeps five rows from the edge (`editor.scrolloff`) and
+the view can scroll until the last line is at the top.
 Use `I` to insert before the first non-whitespace character, or `A` at line end.
 In Insert mode, `Enter` follows Helix indentation and comment continuation.
+Brackets and quotes are closed automatically unless `editor.auto-pairs` is `false`, and
+`Tab` after text moves past the parent syntax node unless `editor.smart-tab.enable` is
+`false`. Pasting in Normal mode inserts the text before the selection.
+Use `.` to repeat the last insertion, including the command that started it: `cX`,
+`Escape`, `w`, `.` changes the next word too. As in hx, it repeats typed keys but not
+pasted text, and `3.` is one step to undo.
+`Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
+`C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
+`Space f`, `gd`, `gn` or `Ctrl-w v`, call the
+[external command](../../packages/codemirror-helix-core/src/types.ts) with the same name
+as in hx (`file_picker`, `goto_definition`, `goto_next_buffer`, `vsplit`). Without one
+they show an error. The experimental debug menu (`Space G`) is not included.
 Syntax selection requires a Helix Tree-sitter grammar. The default build has no
 bundled grammar. Browser input, themes, UI and clipboard access use CodeMirror
 and browser APIs.

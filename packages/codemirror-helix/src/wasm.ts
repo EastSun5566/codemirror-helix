@@ -20,6 +20,7 @@ import {
   helixJumpLabelElement,
   measureHelixWindow,
   normalizeHelixKey,
+  scrollHelixPage,
   type HelixRuntime,
   type WasmHelixEngine,
 } from "codemirror-helix-core/wasm";
@@ -31,10 +32,12 @@ import type {
 } from "codemirror-helix-core";
 import {
   changeTheme,
+  externalCommands,
   helixPresentation,
   openHelixCommandPanel,
   openHelixPrompt,
   showHelixMessage,
+  type CommandPanelMessage,
   type Options,
 } from "./lib.js";
 import { MODE_EFF } from "./commands.js";
@@ -108,6 +111,19 @@ const modeTypes = {
   insert: ModeType.Insert,
 };
 
+const isMac = /Mac|iPhone|iPad/u.test(globalThis.navigator?.platform ?? "");
+
+function gutterWidth(view: EditorView) {
+  const gutters = view.scrollDOM.querySelector<HTMLElement>(".cm-gutters");
+  return gutters?.offsetWidth ?? 0;
+}
+
+function linePadding(view: EditorView) {
+  const line = view.contentDOM.querySelector(".cm-line");
+  const style = line && getComputedStyle(line);
+  return style ? parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) : 0;
+}
+
 function dispatch(
   view: EditorView,
   changes: readonly HelixChange[],
@@ -115,6 +131,7 @@ function dispatch(
   primary: number,
   mode: HelixMode,
   registers?: Readonly<Record<string, string[]>>,
+  cursor?: number,
 ) {
   const currentMode = view.state.field(modeField).type;
   const selection = EditorSelection.create(
@@ -131,12 +148,17 @@ function dispatch(
   if (!changes.length && view.state.selection.eq(selection) && !effects.length) {
     return;
   }
+  // The default vertical margin would leave part of a row above the view.
+  if (cursor !== undefined) {
+    effects.push(
+      EditorView.scrollIntoView(EditorSelection.cursor(cursor, 1), { yMargin: 0 }),
+    );
+  }
   view.dispatch({
     changes,
     selection,
     effects,
     annotations: [wasmAction.of(true), Transaction.addToHistory.of(false)],
-    scrollIntoView: true,
   });
   if (!changes.length || !view.hasFocus) {
     return;
@@ -179,6 +201,8 @@ export function helix(options: HelixCm6WasmOptions): Extension {
     class {
       engine?: WasmHelixEngine;
       destroyed = false;
+      /** Space below the text, so that the last line can be scrolled to the top. */
+      room = 0;
 
       constructor(view: EditorView) {
         // A view plugin cannot dispatch from its constructor.
@@ -202,12 +226,15 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               getDocument: () => view.state.doc.toString(),
               getViewport: () => ({
                 columns: Math.floor(
-                  view.scrollDOM.clientWidth / view.defaultCharacterWidth,
+                  (view.scrollDOM.clientWidth - gutterWidth(view) - linePadding(view)) /
+                    view.defaultCharacterWidth,
                 ),
                 tabWidth: view.state.tabSize,
                 wrap: view.lineWrapping,
               }),
-              getWindow() {
+              getWindow(everyRow) {
+                // Finish any scrolling that is waiting for the next frame.
+                view.elementAtHeight(0);
                 const scroller = view.scrollDOM;
                 const rect = scroller.getBoundingClientRect();
                 const x =
@@ -217,7 +244,7 @@ export function helix(options: HelixCm6WasmOptions): Extension {
                     scroller.querySelector(".cm-gutters")?.getBoundingClientRect()
                       .right ?? 0,
                   ) + 0.5;
-                return measureHelixWindow(
+                const window = measureHelixWindow(
                   {
                     top: Math.max(0, rect.top),
                     bottom: Math.min(
@@ -233,7 +260,44 @@ export function helix(options: HelixCm6WasmOptions): Extension {
                     lineHeight: view.defaultLineHeight * view.scaleY,
                   },
                   (y) => view.posAtCoords({ x, y }) ?? undefined,
+                  everyRow,
                 );
+                return (
+                  window && {
+                    ...window,
+                    atEnd:
+                      scroller.scrollTop + scroller.clientHeight >=
+                      scroller.scrollHeight - 1,
+                    left: Math.round(scroller.scrollLeft / view.defaultCharacterWidth),
+                  }
+                );
+              },
+              scrollWindow: ({ top, left }) => {
+                view.elementAtHeight(0);
+                if (left !== undefined) {
+                  view.scrollDOM.scrollLeft = left * view.defaultCharacterWidth;
+                }
+                if (top === undefined) {
+                  return;
+                }
+                const line = view.lineBlockAt(top);
+                const last = line.bottom - view.defaultLineHeight;
+                if (!this.makeRoom(view, last + view.documentPadding.top)) {
+                  const y = view.coordsAtPos(top, 1)?.top;
+                  if (y !== undefined) {
+                    scrollHelixPage(view.scrollDOM, y);
+                  }
+                } else if (view.lineWrapping) {
+                  const row = EditorSelection.cursor(top, 1);
+                  view.dispatch({
+                    effects: EditorView.scrollIntoView(row, { y: "start", yMargin: 0 }),
+                  });
+                } else {
+                  // Keep the horizontal position, which scrollIntoView would reset.
+                  view.scrollDOM.scrollTop = top
+                    ? line.top + view.documentPadding.top
+                    : 0;
+                }
               },
               showJumpLabels: (labels) => {
                 const marks = Decoration.set(
@@ -264,6 +328,23 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
               openCommandPanel: () => openHelixCommandPanel(view),
+              getExternalCommand(name) {
+                const defined: object = view.state.facet(externalCommands);
+                const handler: unknown = Object.hasOwn(defined, name)
+                  ? defined[name as keyof typeof defined]
+                  : undefined;
+                if (typeof handler !== "function") {
+                  return;
+                }
+                return ({ count }, args) => {
+                  const message = handler(...(args.length ? args : [count])) as
+                    | CommandPanelMessage
+                    | undefined;
+                  if (message) {
+                    showHelixMessage(view, message);
+                  }
+                };
+              },
               indent: (direction) =>
                 (direction === "more" ? indentMore : indentLess)(view),
               toggleComment: () => toggleComment(view),
@@ -275,8 +356,8 @@ export function helix(options: HelixCm6WasmOptions): Extension {
                 changeTheme(view, name);
                 return true;
               },
-              applyTransaction: (changes, ranges, primary, mode, registers) =>
-                dispatch(view, changes, ranges, primary, mode, registers),
+              applyTransaction: (changes, ranges, primary, mode, registers, cursor) =>
+                dispatch(view, changes, ranges, primary, mode, registers, cursor),
             },
             {
               config: { ...options.config },
@@ -295,6 +376,23 @@ export function helix(options: HelixCm6WasmOptions): Extension {
         });
       }
 
+      makeRoom(view: EditorView, y: number) {
+        const { clientHeight, scrollHeight } = view.scrollDOM;
+        if (y <= scrollHeight - clientHeight + 1) {
+          return true;
+        }
+        const previous = this.room;
+        this.room = Math.max(0, clientHeight - view.defaultLineHeight);
+        view.dispatch({});
+        if (view.scrollDOM.clientHeight === clientHeight) {
+          return true;
+        }
+        // The editor grows with its content.
+        this.room = previous;
+        view.dispatch({});
+        return false;
+      }
+
       update(update: ViewUpdate) {
         const engine = this.engine;
         if (!engine) {
@@ -304,6 +402,8 @@ export function helix(options: HelixCm6WasmOptions): Extension {
         let externalSelection = false;
         let externalRegisters = false;
         let externalMode = false;
+        let entered = false;
+        let typed = false;
         for (const transaction of update.transactions) {
           if (transaction.annotation(wasmAction)) {
             continue;
@@ -314,6 +414,16 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               batch.push({ from, to, insert: text.toString() });
             });
             batches.push(batch);
+            const user = ["input", "delete"].some((event) =>
+              transaction.isUserEvent(event),
+            );
+            entered ||= user;
+            // As in hx, `.` does not repeat what the mouse or the clipboard did.
+            typed ||=
+              user &&
+              !["input.paste", "input.drop", "delete.cut"].some((event) =>
+                transaction.isUserEvent(event),
+              );
           }
           externalSelection ||= transaction.selection !== undefined;
           externalRegisters ||= transaction.effects.some((effect) =>
@@ -322,7 +432,15 @@ export function helix(options: HelixCm6WasmOptions): Extension {
           externalMode ||= transaction.effects.some((effect) => effect.is(modeEffect));
         }
         if (batches.length) {
-          engine.syncChanges(batches);
+          engine.syncChanges(batches, typed);
+          if (entered) {
+            // The layout cannot be read during an update.
+            queueMicrotask(() => {
+              if (!this.destroyed) {
+                engine.reveal();
+              }
+            });
+          }
         } else if (externalSelection) {
           engine.syncSelection();
         }
@@ -372,13 +490,23 @@ export function helix(options: HelixCm6WasmOptions): Extension {
             return false;
           }
           const key = normalizeHelixKey(event);
+          // Keys that hx does not bind do nothing outside Insert mode. Browser
+          // shortcuts use Cmd on a Mac and Ctrl elsewhere.
           return (
             engine.handleKey(key) ||
             (engine.getMode() !== "insert" &&
               !event.metaKey &&
-              !event.ctrlKey &&
-              (event.key.length === 1 || event.key.startsWith("Arrow")))
+              (isMac || !event.ctrlKey) &&
+              !/^F\d+$/u.test(event.key))
           );
+        },
+        paste(event) {
+          const text = event.clipboardData?.getData("text/plain");
+          if (!this.engine || !text) {
+            return false;
+          }
+          this.engine.paste(text);
+          return true;
         },
         beforeinput(event) {
           return Boolean(
@@ -389,5 +517,9 @@ export function helix(options: HelixCm6WasmOptions): Extension {
     },
   );
 
-  return [helixPresentation(options), jumpLabels, jumpLabelTheme, plugin];
+  const roomBelow = EditorView.contentAttributes.of((view): Record<string, string> => {
+    const room = view.plugin(plugin)?.room;
+    return room ? { style: `padding-bottom: ${room}px` } : {};
+  });
+  return [helixPresentation(options), jumpLabels, jumpLabelTheme, plugin, roomBelow];
 }

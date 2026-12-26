@@ -3,19 +3,20 @@ mod selection;
 mod session;
 #[cfg(target_os = "wasi")]
 mod syntax;
+mod view;
 
 use std::{cell::RefCell, collections::BTreeMap};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use session::{Request, Session};
+use session::{Input, Session};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Message {
     Open { init: session::Init },
     Close { id: u32 },
-    Session { id: u32, request: Request },
+    Session { id: u32, request: Input },
 }
 
 #[derive(Default)]

@@ -55,11 +55,11 @@ function session(doc, clipboard = async () => "", options = {}, host = {}) {
     get fullReads() {
       return fullReads;
     },
-    replace(from, to, insert) {
+    replace(from, to, insert, typed) {
       doc = doc.slice(0, from) + insert + doc.slice(to);
       const position = from + insert.length;
       selections = [{ anchor: position, head: position }];
-      engine.syncChanges([[{ from, to, insert }]]);
+      engine.syncChanges([[{ from, to, insert }]], typed);
     },
   };
 }
@@ -137,8 +137,8 @@ test("word jump labels belong to the session and are cleared by edits, reset, an
     undefined,
     {},
     {
-      getWindow() {
-        measurements += 1;
+      getWindow(everyRow) {
+        measurements += everyRow ? 1 : 0;
         return { rows: [0, 14], height: 8 };
       },
       showJumpLabels(labels) {
@@ -295,6 +295,83 @@ test("selection search publishes its pattern to the register and host snapshot",
   engine.destroy();
 });
 
+test("view keys scroll the host and remember rows past the end", () => {
+  const scrolls = [];
+  let rows = [0, 2, 4];
+  const app = session(
+    "a\nb\nc\nd\n",
+    undefined,
+    { config: { "editor.scrolloff": 0 } },
+    {
+      getViewport: () => ({ columns: 20, tabWidth: 4, wrap: false }),
+      getWindow: () => ({ height: 3, rows, atEnd: true, left: 0 }),
+      scrollWindow: (target) => scrolls.push(target),
+    },
+  );
+  const { engine } = app;
+  engine.handleKey("Ctrl-f");
+  assert.deepEqual(scrolls.pop(), { top: 6 });
+  assert.deepEqual(engine.snapshot().selections, [{ anchor: 6, head: 7 }]);
+  // The host stopped at its last full window instead of the requested row.
+  rows = [4, 6, 8];
+  engine.handleKey("Ctrl-b");
+  assert.equal(scrolls.pop().top, 0);
+
+  app.replace(0, 0, "x".repeat(40));
+  engine.handleKey("z");
+  engine.handleKey("m");
+  assert.deepEqual(scrolls.pop(), { left: 30 });
+  assert.deepEqual(app.errors, []);
+  engine.destroy();
+});
+
+test("every key keeps the scroll margins that hx uses by default", () => {
+  const scrolls = [];
+  const lines = Array.from({ length: 40 }, (_, i) => `${i % 10}${" ".repeat(98)}\n`);
+  let first = 0;
+  const { engine, errors } = session(
+    lines.join(""),
+    undefined,
+    {},
+    {
+      getViewport: () => ({ columns: 40, tabWidth: 4, wrap: false }),
+      getWindow: () => ({ height: 20, rows: [first * 100], left: 0 }),
+      scrollWindow: (target) => scrolls.push(target),
+    },
+  );
+  const press = (keys) => [...keys].forEach((key) => engine.handleKey(key));
+  press("14j");
+  assert.deepEqual(scrolls, []);
+  press("j");
+  assert.deepEqual(scrolls.splice(0), [{ top: 100 }]);
+  first = 1;
+  press("9k");
+  assert.deepEqual(scrolls, []);
+  press("k");
+  assert.deepEqual(scrolls.splice(0), [{ top: 0 }]);
+  first = 0;
+  press("34l");
+  assert.deepEqual(scrolls, []);
+  press("l");
+  assert.deepEqual(scrolls.splice(0), [{ left: 1 }]);
+  assert.deepEqual(errors, []);
+  engine.destroy();
+});
+
+test("insert keys follow the auto-pairs and smart-tab settings", () => {
+  const type = (config, ...keys) => {
+    const app = session("ab\n", undefined, { config });
+    keys.forEach((key) => app.engine.handleKey(key));
+    app.engine.destroy();
+    return app.doc;
+  };
+  assert.equal(type({}, "A", "("), "ab()\n");
+  assert.equal(type({ "editor.auto-pairs": false }, "A", "("), "ab\n");
+  assert.equal(type({ "editor.auto-pairs": { "<": ">" } }, "A", "<"), "ab<>\n");
+  assert.equal(type({}, "A", "Tab"), "ab\n");
+  assert.equal(type({ "editor.smart-tab.enable": false }, "A", "Tab"), "ab\t\n");
+});
+
 test("clipboard preserves count and discards replies after edit or destroy", async () => {
   let resolve;
   const app = session(
@@ -382,5 +459,145 @@ test("word motions avoid whole-document reads on small and large documents", (co
     );
     assert.equal(app.fullReads, 1);
     app.engine.destroy();
+  }
+});
+
+test("repeat replays the text that input methods and mobile keyboards leave", () => {
+  const app = session("one\ntwo\n");
+  const { engine } = app;
+  engine.handleKey("i");
+  // An input method replaces its own text until the word is chosen.
+  app.replace(0, 0, "n", true);
+  app.replace(0, 1, "ni", true);
+  app.replace(0, 2, "你", true);
+  app.replace(1, 1, "x", true);
+  app.replace(1, 2, "", true);
+  engine.handleKey("Escape");
+  assert.equal(app.doc, "你one\ntwo\n");
+  engine.handleKey("j");
+  engine.handleKey("g");
+  engine.handleKey("h");
+  engine.handleKey(".");
+  assert.equal(app.doc, "你one\n你two\n");
+  assert.equal(engine.getMode(), "normal");
+  engine.handleKey("u");
+  assert.equal(app.doc, "你one\ntwo\n");
+});
+
+test("repeat deletes and replaces text around the cursor", () => {
+  const app = session("one\ntwo\n");
+  const { engine } = app;
+  engine.handleKey("a");
+  app.replace(0, 1, "", true);
+  app.replace(0, 1, "🙂", true);
+  engine.handleKey("Escape");
+  assert.equal(app.doc, "🙂e\ntwo\n");
+  engine.handleKey("j");
+  engine.handleKey("g");
+  engine.handleKey("h");
+  engine.handleKey(".");
+  assert.equal(app.doc, "🙂e\n🙂o\n");
+});
+
+test("repeat ignores changes that the user did not type", () => {
+  const app = session("one\ntwo\n");
+  const { engine } = app;
+  engine.handleKey("i");
+  app.replace(0, 0, "x", true);
+  app.replace(1, 1, "remote", false);
+  app.replace(app.doc.length, app.doc.length, "end", true);
+  engine.resetMode();
+  assert.equal(app.doc, "xremoteone\ntwo\nend");
+  engine.handleKey("j");
+  engine.handleKey("g");
+  engine.handleKey("h");
+  engine.handleKey(".");
+  assert.equal(app.doc, "xremoteone\nxtwo\nend");
+  assert.equal(engine.getMode(), "normal");
+});
+
+test("clipboard text from elsewhere replaces the selections of the last yank", async () => {
+  let clipboard = "";
+  const app = session("one two\n", async () => clipboard, undefined, {
+    writeClipboard: async (text) => {
+      clipboard = text;
+    },
+  });
+  const press = async (...keys) => {
+    for (const key of keys) {
+      app.engine.handleKey(key);
+      await Promise.resolve();
+    }
+  };
+  await press("w", "Space", "y");
+  assert.equal(clipboard, "one ");
+  await press("Space", "p");
+  assert.equal(app.doc, "one one two\n");
+  clipboard = "X\nY";
+  await press("Space", "p");
+  assert.equal(app.doc, "one one X\nYtwo\n");
+});
+
+test("Space, g and Ctrl-w pass host commands on with their count", () => {
+  const calls = [];
+  const names = ["file_picker", ":buffer-next", "goto_previous_buffer", "vsplit"];
+  names.push("hsplit_new", "goto_definition");
+  const externalCommands = Object.fromEntries(
+    names.map((name) => [name, ({ count, mode }) => calls.push([name, count, mode])]),
+  );
+  const app = session("one two\n", undefined, { externalCommands });
+  const press = (...keys) =>
+    keys.forEach((key) => assert.equal(app.engine.handleKey(key), true));
+  press("Space", "f", "3", "g", "n", "g", "p", "v", "g", "d");
+  press("Space", "w", "v", "Ctrl-w", "n", "Ctrl-s");
+  assert.deepEqual(calls, [
+    ["file_picker", 1, "normal"],
+    [":buffer-next", 3, "normal"],
+    ["goto_previous_buffer", 1, "normal"],
+    ["goto_definition", 1, "select"],
+    ["vsplit", 1, "select"],
+    ["hsplit_new", 1, "select"],
+  ]);
+  assert.deepEqual(app.errors, []);
+  press("Space", "b");
+  assert.deepEqual(app.errors, ["buffer_picker is not available in this editor"]);
+  assert.equal(app.doc, "one two\n");
+});
+
+test("global search prompts for a query and stores it in the search register", () => {
+  const prompts = [];
+  const queries = [];
+  const options = { onPrompt: (request) => prompts.push(request) };
+  const app = session("one two\n", undefined, {
+    ...options,
+    externalCommands: { global_search: (_context, args) => queries.push(args) },
+  });
+  const press = (...keys) => keys.forEach((key) => app.engine.handleKey(key));
+  press("Space", "/");
+  assert.equal(prompts[0].kind, "global-search");
+  prompts[0].onInput("two w");
+  prompts[0].onSubmit("two words");
+  press("Space", "/");
+  prompts[1].onCancel();
+  press("Space", "/");
+  prompts[2].onSubmit("");
+  assert.deepEqual(queries, [["two words"], ["two words"]]);
+  assert.equal(app.engine.readRegister("/")[0], "two words");
+  const { selections } = app.engine.snapshot();
+  assert.deepEqual(selections, [{ anchor: 0, head: 1 }]);
+
+  const plain = session("one\n", undefined, options);
+  plain.engine.handleKey("Space");
+  plain.engine.handleKey("/");
+  assert.equal(prompts.length, 3);
+  assert.deepEqual(plain.errors, ["global_search is not available in this editor"]);
+});
+
+test("block comment tokens come from the configuration", () => {
+  const config = { "language.block-comment-tokens": { start: "<!--", end: "-->" } };
+  for (const key of ["c", "C", "Alt-c"]) {
+    const app = session("one\n", undefined, { config });
+    ["e", "Space", key].forEach((key) => app.engine.handleKey(key));
+    assert.equal(app.doc, "<!-- one -->\n");
   }
 });

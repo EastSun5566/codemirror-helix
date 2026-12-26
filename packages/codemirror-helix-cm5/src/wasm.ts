@@ -4,6 +4,7 @@ import {
   createWasmEngine,
   helixJumpLabelElement,
   measureHelixWindow,
+  scrollHelixPage,
   type HelixRuntime,
 } from "codemirror-helix-core/wasm";
 import { attachHelix, type HelixCm5Controller, type HelixCm5Options } from "./index.js";
@@ -18,6 +19,12 @@ export interface HelixCm5WasmOptions extends HelixCm5Options {
 
 const wasmOrigin = "+helix-wasm";
 
+function linePadding(text: HTMLElement) {
+  const line = text.querySelector("pre.CodeMirror-line, pre.CodeMirror-line-like");
+  const style = line && getComputedStyle(line);
+  return style ? parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) : 0;
+}
+
 export function helix(
   editor: CodeMirror.Editor,
   options: HelixCm5WasmOptions,
@@ -30,12 +37,36 @@ export function helix(
         adapter.setMode(mode);
       }
     }
+    const text = editor
+      .getWrapperElement()
+      .querySelector<HTMLElement>(".CodeMirror-lines")!;
+    const originalPadding = text.style.paddingBottom;
+    function pad(padding: string) {
+      text.style.paddingBottom = padding;
+      editor.setSize(null, null);
+    }
+    /** hx scrolls until the last line is at the top, so leave room below the text. */
+    function makeRoom(y: number) {
+      const { height, clientHeight } = editor.getScrollInfo();
+      if (y <= height - clientHeight + 1) {
+        return true;
+      }
+      const previous = text.style.paddingBottom;
+      pad(`${Math.max(0, clientHeight - editor.defaultTextHeight())}px`);
+      if (editor.getScrollInfo().clientHeight === clientHeight) {
+        return true;
+      }
+      // The editor grows with its content.
+      pad(previous);
+      return false;
+    }
+
     const engine = createWasmEngine(
       options.runtime,
       {
         ...adapter,
         setMode,
-        applyTransaction(changes, selections, primary, mode) {
+        applyTransaction(changes, selections, primary, mode, _registers, cursor) {
           adapter.operation(() => {
             if (changes.length) {
               adapter.applyChanges(changes, wasmOrigin);
@@ -49,34 +80,73 @@ export function helix(
                   anchor !== current[i].anchor || head !== current[i].head,
               )
             ) {
-              adapter.setSelections(selections, primary);
+              editor.setSelections(
+                selections.map(({ anchor, head }) => ({
+                  anchor: editor.posFromIndex(anchor),
+                  head: editor.posFromIndex(head),
+                })),
+                primary,
+                { scroll: false },
+              );
+            }
+            if (cursor !== undefined) {
+              editor.scrollIntoView(editor.posFromIndex(cursor));
             }
             setMode(mode);
           });
         },
         getViewport: () => ({
           columns: Math.floor(
-            editor.getScrollInfo().clientWidth / editor.defaultCharWidth(),
+            (editor.getScrollInfo().clientWidth -
+              editor.getGutterElement().offsetWidth -
+              linePadding(text)) /
+              editor.defaultCharWidth(),
           ),
           tabWidth: editor.getOption("tabSize") ?? 4,
           wrap: editor.getOption("lineWrapping") ?? false,
         }),
-        getWindow() {
+        getWindow(everyRow) {
           const scroller = editor.getScrollerElement();
           const rect = scroller.getBoundingClientRect();
           const left = rect.left + editor.getGutterElement().offsetWidth + 0.5;
-          return measureHelixWindow(
+          const info = editor.getScrollInfo();
+          const window = measureHelixWindow(
             {
               top: Math.max(0, rect.top),
               bottom: Math.min(
                 scroller.ownerDocument.documentElement.clientHeight,
-                rect.top + editor.getScrollInfo().clientHeight,
+                rect.top + info.clientHeight,
               ),
               textTop: editor.heightAtLine(editor.firstLine(), "window"),
               textBottom: editor.heightAtLine(editor.lastLine() + 1, "window"),
               lineHeight: editor.defaultTextHeight(),
             },
             (top) => editor.indexFromPos(editor.coordsChar({ left, top }, "window")),
+            everyRow,
+          );
+          return (
+            window && {
+              ...window,
+              atEnd: info.top + info.clientHeight >= info.height - 1,
+              left: Math.round(info.left / editor.defaultCharWidth()),
+            }
+          );
+        },
+        scrollWindow({ top, left }) {
+          let y: number | null = null;
+          if (top !== undefined) {
+            const row = editor.posFromIndex(top);
+            y = top && editor.charCoords(row, "local").top;
+            if (!makeRoom(y)) {
+              scrollHelixPage(
+                editor.getScrollerElement(),
+                editor.charCoords(row, "window").top,
+              );
+            }
+          }
+          editor.scrollTo(
+            left === undefined ? null : left * editor.defaultCharWidth(),
+            y,
           );
         },
         showJumpLabels(labels) {
@@ -145,7 +215,21 @@ export function helix(
       }
       pending = [];
       if (batches.length > 0) {
-        engine.syncChanges(batches);
+        const typed = changes.some(({ origin }) =>
+          /^(\+input|\+delete|\*compose|complete)/u.test(origin ?? ""),
+        );
+        engine.syncChanges(batches, typed);
+        if (typed || changes.some(({ origin }) => origin === "cut")) {
+          engine.reveal();
+        }
+      }
+    }
+
+    function onPaste(_editor: CodeMirror.Editor, event: ClipboardEvent) {
+      const pasted = event.clipboardData?.getData("text/plain");
+      if (pasted && !event.defaultPrevented) {
+        event.preventDefault();
+        engine.paste(pasted);
       }
     }
 
@@ -157,11 +241,16 @@ export function helix(
     editor.on("beforeChange", beforeChange);
     editor.on("changes", onChanges);
     editor.on("cursorActivity", onCursor);
+    editor.on("paste", onPaste);
     const destroy = engine.destroy;
     engine.destroy = () => {
       editor.off("beforeChange", beforeChange);
       editor.off("changes", onChanges);
       editor.off("cursorActivity", onCursor);
+      editor.off("paste", onPaste);
+      if (text.style.paddingBottom !== originalPadding) {
+        pad(originalPadding);
+      }
       destroy();
     };
     return engine;

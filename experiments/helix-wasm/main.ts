@@ -4,7 +4,11 @@ import "codemirror-helix-cm5/style.css";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5/wasm";
-import { helix as cm6Helix, readRegister } from "@eastsun5566/codemirror-helix-cm6";
+import {
+  externalCommands,
+  helix as cm6Helix,
+  readRegister,
+} from "@eastsun5566/codemirror-helix-cm6";
 
 const samples = new Map([
   ["json", ['{"key": [1, 2], "other": true}\n', "1"]],
@@ -23,6 +27,11 @@ async function start() {
   const cm5 = CodeMirror(cm5Host);
   let controller: ReturnType<typeof cm5Helix> | undefined;
   let cm6: EditorView | undefined;
+  /** The commands that the editors passed on to this page. */
+  const calls: [name: string, argument: unknown][] = [];
+  const record = (name: string) => (argument: unknown) => {
+    calls.push([name, argument]);
+  };
 
   function reset(
     text: string,
@@ -32,7 +41,7 @@ async function start() {
     scrolloff?: number,
   ) {
     controller?.destroy();
-    cm5.setSize(null, 110);
+    cm5.setSize("", 110);
     cm5.setOption("lineWrapping", wrapWidth !== undefined);
     const config = {
       "editor.language": language,
@@ -45,8 +54,16 @@ async function start() {
           }),
     };
     cm5.setValue(text);
-    cm5.setCursor(cm5.posFromIndex(cursor));
-    controller = cm5Helix(cm5, { runtime, config });
+    cm5.setCursor(cm5.posFromIndex(cursor), undefined, { scroll: false });
+    controller = cm5Helix(cm5, {
+      runtime,
+      config,
+      externalCommands: {
+        file_picker: ({ count }) => record("file_picker")(count),
+        ":buffer-next": ({ count }) => record(":buffer-next")(count),
+        global_search: (_context, [query]) => record("global_search")(query),
+      },
+    });
     cm6?.destroy();
     cm6 = new EditorView({
       doc: text,
@@ -54,6 +71,11 @@ async function start() {
       parent: cm6Host,
       extensions: [
         cm6Helix({ runtime, config }),
+        externalCommands.of({
+          file_picker: record("file_picker"),
+          ":buffer-next": record(":buffer-next"),
+          global_search: record("global_search"),
+        }),
         ...(wrapWidth ? [EditorView.lineWrapping] : []),
       ],
     });
@@ -69,6 +91,7 @@ async function start() {
   }
   return {
     cm5,
+    calls,
     get cm6() {
       return cm6!;
     },

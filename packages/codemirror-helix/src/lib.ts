@@ -1786,12 +1786,12 @@ const modeUpdateListener = EditorView.updateListener.of((viewUpdate) => {
 const helixKeymap = keymap.of(toCodemirrorKeymap(helixCommandBindings));
 
 type ExternalCommand =
-  | "file_picker"
-  | "buffer_picker"
+  | Exclude<import("codemirror-helix-core").HelixHostCommand, "global_search">
   | ":buffer-next"
   | ":buffer-previous";
 
-type ExternalActionHandler = () => CommandPanelMessage | void;
+/** The WASM engine passes the count that was typed before the keys. */
+type ExternalActionHandler = (count?: number) => CommandPanelMessage | void;
 
 export type CommandPanelMessage = {
   message: string;

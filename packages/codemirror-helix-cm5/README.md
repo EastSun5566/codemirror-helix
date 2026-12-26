@@ -39,5 +39,19 @@ const runtime = await loadHelix();
 const controller = helix(editor, { runtime });
 ```
 
+Commands that need more than one editor, such as `Space f` or `gd`, call the function in
+`externalCommands` with their hx name:
+
+```ts
+helix(editor, {
+  runtime,
+  externalCommands: {
+    file_picker: () => showFilePicker(),
+    goto_next_buffer: ({ count }) => switchTab(count),
+    global_search: (_context, [query]) => searchProject(query),
+  },
+});
+```
+
 Preview sessions restore compatible snapshot state and start fresh undo history.
 See the [preview parity notes](./PARITY.md#wasm-preview) for supported behavior.
