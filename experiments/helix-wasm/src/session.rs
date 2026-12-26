@@ -21,6 +21,7 @@ use helix_stdx::rope::{self, RopeSliceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::jumps::JumpList;
 use crate::navigation::{
     CharacterMotion, JUMP_ALPHABET, RepeatableMotion, SyntaxSelectionMotion, jump_selection,
     jump_words,
@@ -354,6 +355,7 @@ pub struct Session {
     default_register: String,
     registers: Registers,
     history: History,
+    jumps: JumpList,
     pending_history: Option<(State, Transaction)>,
     appending: bool,
     next_clipboard: u32,
@@ -405,6 +407,7 @@ impl Session {
             default_register: init.default_register.unwrap_or_else(|| "\"".into()),
             registers: init.registers,
             history: History::default(),
+            jumps: JumpList::default(),
             pending_history: None,
             appending: false,
             next_clipboard: 0,
@@ -632,7 +635,7 @@ impl Session {
                     None => (original, transaction),
                 });
             } else {
-                self.history.commit_revision(&transaction, &original);
+                self.commit_revision(&transaction, &original);
             }
         }
         changes
@@ -671,9 +674,13 @@ impl Session {
         if let Some((start, transaction)) = self.pending_history.take()
             && !transaction.changes().is_empty()
         {
-            self.history
-                .commit_revision(&transaction.with_selection(self.selection.clone()), &start);
+            self.commit_revision(&transaction.with_selection(self.selection.clone()), &start);
         }
+    }
+
+    fn commit_revision(&mut self, transaction: &Transaction, original: &State) {
+        self.history.commit_revision(transaction, original);
+        self.jumps.map(transaction.changes(), self.doc.slice(..));
     }
 
     // Adapted from helix-view::editor::try_restore_indent (MPL-2.0).
@@ -1483,7 +1490,24 @@ impl Session {
             }
             "G" => {
                 if let Some(line) = count_prefix {
+                    self.jumps.push(self.selection.clone());
                     self.goto_line(line - 1, false);
+                }
+            }
+            "Ctrl-s" => {
+                self.jumps.push(self.selection.clone());
+                action.message = Some("Selection saved to jumplist".into());
+            }
+            "Ctrl-o" | "Ctrl-i" | "Tab" => {
+                let jump = if key == "Ctrl-o" {
+                    self.jumps.backward(&self.selection, count)
+                } else {
+                    self.jumps.forward(count)
+                };
+                if let Some(selection) = jump.cloned() {
+                    self.selection = selection;
+                    self.normalize();
+                    self.center_hidden_cursor();
                 }
             }
             "Home" => self.goto_key("h", None),
@@ -1749,11 +1773,15 @@ impl Session {
                 );
                 break;
             }
-            for transaction in transactions {
-                self.apply(&transaction);
+            for transaction in &transactions {
+                self.apply(transaction);
+            }
+            // Like hx, move the jumps once per step, which can cross several revisions.
+            if let Some(step) = transactions.into_iter().reduce(Transaction::compose) {
+                self.jumps.map(step.changes(), self.doc.slice(..));
                 batch = Some(match batch {
-                    Some(previous) => previous.compose(transaction),
-                    None => transaction,
+                    Some(previous) => previous.compose(step),
+                    None => step,
                 });
             }
         }
@@ -1824,8 +1852,10 @@ impl Session {
         let extend = self.mode == Mode::Select;
         let count = count.unwrap_or(1);
         match key {
-            "g" => self.goto_line(count - 1, extend),
-            "e" => self.goto_line(usize::MAX, extend),
+            "g" | "e" => {
+                self.jumps.push(self.selection.clone());
+                self.goto_line(if key == "g" { count - 1 } else { usize::MAX }, extend);
+            }
             "." => {
                 if let Some(pos) = self.history.last_edit_pos() {
                     let text = self.doc.slice(..);
@@ -2716,6 +2746,9 @@ impl Session {
         }
         if !cancelled && !query.is_empty() {
             if let Some(regex) = regex {
+                if matches!(phase, PromptPhase::Submit) {
+                    self.jumps.push(self.selection.clone());
+                }
                 match prompt.kind {
                     PromptKind::Search | PromptKind::BackwardSearch => {
                         self.find_match(

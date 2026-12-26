@@ -30,6 +30,9 @@ Brackets and quotes are closed automatically unless `editor.auto-pairs` is `fals
 Use `.` to repeat the last insertion, including the command that started it: `cX`,
 `Escape`, `w`, `.` changes the next word too. As in hx, it repeats typed keys but not
 pasted text, and `3.` is one step to undo.
+`Ctrl-o` and `Ctrl-i` (or `Tab`) go back and forward through the jumplist. As in hx, `gg`,
+`ge`, `3G` and searches add to it, `Ctrl-s` saves the current selections, and edits move
+the saved ones. It covers one editor and keeps 30 entries.
 `Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
 `C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
 `Space f`, `gd`, `gn` or `Ctrl-w v`, call the

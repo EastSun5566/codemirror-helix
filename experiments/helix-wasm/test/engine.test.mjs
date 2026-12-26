@@ -601,3 +601,19 @@ test("block comment tokens come from the configuration", () => {
     assert.equal(app.doc, "<!-- one -->\n");
   }
 });
+
+test("the jumplist follows edits made by the host and stays within its session", () => {
+  const messages = [];
+  const onStatus = (event) => event.type === "message" && messages.push(event.message);
+  const editor = session("one two\nthree\n", undefined, { onStatus });
+  const other = session("one two\nthree\n");
+  for (const key of ["w", "Ctrl-s", "g", "e"]) {
+    assert.equal(editor.engine.handleKey(key), true);
+  }
+  assert.deepEqual(messages, ["Selection saved to jumplist"]);
+  editor.replace(0, 0, "zero ");
+  editor.engine.handleKey("Ctrl-o");
+  assert.deepEqual(editor.engine.snapshot().selections, [{ anchor: 5, head: 9 }]);
+  other.engine.handleKey("Ctrl-o");
+  assert.deepEqual(other.engine.snapshot().selections, [{ anchor: 0, head: 1 }]);
+});

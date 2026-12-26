@@ -1,3 +1,4 @@
+mod jumps;
 mod navigation;
 mod selection;
 mod session;

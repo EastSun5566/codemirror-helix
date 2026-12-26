@@ -241,6 +241,99 @@ const spacing: Fixture[] = [
     (keys): Fixture => ({ text: script, start: [1, 1], keys, language: "javascript" }),
   ),
 ];
+const saves = (count: number) =>
+  Array.from({ length: count }, () => ["l", "Ctrl-s"]).flat();
+const jumping: Fixture[] = [
+  ...[
+    ["Ctrl-o"],
+    ["Ctrl-i"],
+    ["Tab"],
+    ["g", "e", "Ctrl-o"],
+    ["g", "e", "Ctrl-o", "Ctrl-o"],
+    ["g", "e", "Ctrl-o", "Ctrl-i"],
+    ["g", "e", "Ctrl-o", "Tab"],
+    ["g", "e", "Ctrl-o", "Ctrl-i", "Ctrl-i"],
+    ["g", "e", "k", "Ctrl-o", "Ctrl-i"],
+    ["g", "g", "Ctrl-o"],
+    ["3", "g", "g", "Ctrl-o"],
+    ["3", "G", "Ctrl-o"],
+    ["G", "Ctrl-o"],
+    ["3", "G", "4", "G", "5", "G", "2", "Ctrl-o"],
+    ["3", "G", "4", "G", "5", "G", "3", "Ctrl-o", "2", "Ctrl-i"],
+    ["3", "G", "4", "G", "5", "G", "4", "Ctrl-o"],
+    ["3", "G", "4", "G", "5", "G", "3", "Ctrl-o", "4", "Ctrl-i"],
+    ["3", "G", "4", "G", "Ctrl-o", "Ctrl-o", "5", "G", "Ctrl-o", "Ctrl-i", "Ctrl-i"],
+    ["3", "G", "4", "G", "Ctrl-o", "2", "G", "Ctrl-o", "Ctrl-o"],
+    ["w", "Ctrl-s", "j", "Ctrl-o"],
+    ["w", "Ctrl-s", "Ctrl-s", "j", "Ctrl-s", "Ctrl-o", "Ctrl-o"],
+    ["w", "Ctrl-s", "Ctrl-o"],
+    ["Ctrl-s", "w", "Ctrl-s", "Ctrl-o", "Ctrl-i"],
+    ["w", "Alt-;", "Ctrl-s", "g", "e", "Ctrl-o"],
+    ["%", "s", "a", "Enter", ")", "Ctrl-s", ",", "g", "e", "2", "Ctrl-o"],
+    ["%", "s", "a", "Enter", "g", "e", "Ctrl-o"],
+    ["/", "g", "a", "Enter", "Ctrl-o"],
+    ["/", "g", "a", "Enter", "n", "Ctrl-o"],
+    ["/", "g", "a", "Escape", "Ctrl-o"],
+    ["/", "z", "z", "Enter", "j", "Ctrl-o"],
+    ["/", "[", "Enter", "j", "Ctrl-o"],
+    ["/", "g", "a", "Enter", "g", "g", "/", "Enter", "Ctrl-o", "Ctrl-o"],
+    ["%", "s", "a", "Enter", "Ctrl-o"],
+    ["%", "S", "a", "Enter", "Ctrl-o"],
+    ["%", "Alt-s", "K", "a", "Enter", "Ctrl-o"],
+    ["%", "Alt-s", "Alt-K", "a", "Enter", "Ctrl-o"],
+    ["v", "l", "l", "g", "e", "Ctrl-o"],
+    ["v", "l", "g", "e", "Ctrl-o", "Ctrl-i", "l"],
+    ["v", "l", "Ctrl-s", "Escape", "g", "e", "Ctrl-o", "l"],
+    // Edits move the saved selections.
+    ["j", "w", "Ctrl-s", "g", "g", "x", "d", "Ctrl-o"],
+    ["j", "w", "Ctrl-s", "x", "d", "g", "e", "2", "Ctrl-o"],
+    ["j", "w", "Ctrl-s", "x", "d", "u", "g", "e", "2", "Ctrl-o"],
+    ["j", "w", "Ctrl-s", "g", "g", "x", "d", "u", "U", "Ctrl-o"],
+    ["j", "w", "Ctrl-s", "g", "g", "x", "d", "d", "2", "u", "Ctrl-o"],
+    ["w", "Ctrl-s", "i", "X", "Y", "Escape", "g", "e", "2", "Ctrl-o"],
+    ["w", "Ctrl-s", "a", "X", "Backspace", "Escape", "g", "e", "2", "Ctrl-o"],
+    ["w", "Ctrl-s", "i", "X", "Ctrl-s", "Y", "Escape", "g", "e", "2", "Ctrl-o"],
+    ["j", "w", "Ctrl-s", "g", "g", "i", "X", "Escape", ".", "Ctrl-o"],
+    [
+      "j",
+      "Ctrl-s",
+      "g",
+      "g",
+      "x",
+      "d",
+      "u",
+      "w",
+      "d",
+      "2",
+      "Alt-u",
+      "g",
+      "e",
+      "Ctrl-o",
+      "Ctrl-o",
+    ],
+    ["j", "Ctrl-s", "g", "g", "x", "y", "p", "P", "2", "u", "2", "U", "Ctrl-o"],
+    // The list keeps 30 entries.
+    [...saves(33), "g", "e", "2", "9", "Ctrl-o"],
+    [...saves(33), "3", "0", "Ctrl-o"],
+    [...saves(33), "3", "1", "Ctrl-o"],
+    [...saves(30), "l", "3", "0", "Ctrl-o"],
+  ].map(
+    (keys): Fixture => ({
+      text: "alpha beta gamma delta epsilon\n  beta 🙂 end\n\n  gamma\nomega\n",
+      start: [1, 1],
+      keys,
+    }),
+  ),
+  ...[
+    ["g", "e", "Ctrl-o", "g", "t"],
+    ["3", "0", "G", "Ctrl-o", "g", "t"],
+    ["2", "G", "Ctrl-o", "g", "t"],
+    ["2", "0", "G", "Ctrl-o", "Ctrl-i", "g", "t"],
+  ].flatMap((keys): Fixture[] => [
+    { text: viewportText, start: [12, 4], keys, window: scrolled },
+    { text: viewportText, start: [12, 4], keys, window: margins },
+  ]),
+];
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -296,6 +389,7 @@ const cases: Fixture[] = [
   ...inserting,
   ...repeating,
   ...spacing,
+  ...jumping,
   { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
@@ -1363,7 +1457,9 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   "Ctrl-f": "\x06",
   "Ctrl-h": "\x08",
   "Ctrl-j": "\n",
+  "Ctrl-i": "\t",
   "Ctrl-k": "\x0b",
+  "Ctrl-o": "\x0f",
   "Ctrl-s": "\x13",
   "Ctrl-u": "\x15",
   "Ctrl-w": "\x17",
@@ -1668,7 +1764,9 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         ? "repeat "
         : spacing.includes(fixture)
           ? "space "
-          : "";
+          : jumping.includes(fixture)
+            ? "jump "
+            : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");
