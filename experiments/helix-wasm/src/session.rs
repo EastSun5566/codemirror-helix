@@ -6,6 +6,7 @@ use helix_core::{
     Tendril, Transaction,
     auto_pairs::{self, AutoPairs},
     chars::char_is_whitespace,
+    command_line::{self, Args, Signature},
     comment,
     doc_formatter::TextFormat,
     graphemes,
@@ -136,6 +137,10 @@ enum Request {
     /// Keep the cursor in view after the host edited the text itself.
     Reveal,
     Prompt {
+        phase: PromptPhase,
+        text: String,
+    },
+    CommandLine {
         phase: PromptPhase,
         text: String,
     },
@@ -361,6 +366,8 @@ pub struct Session {
     next_clipboard: u32,
     pending_clipboard: Option<PendingClipboard>,
     pending_prompt: Option<PendingPrompt>,
+    /// The selection from before `:goto` started to preview a line.
+    goto_origin: Option<Selection>,
     pending_key: Option<PendingKey>,
     last_motion: Option<RepeatableMotion>,
     last_search_register: String,
@@ -413,6 +420,7 @@ impl Session {
             next_clipboard: 0,
             pending_clipboard: None,
             pending_prompt: None,
+            goto_origin: None,
             pending_key: None,
             last_motion: None,
             last_search_register: "/".into(),
@@ -531,6 +539,7 @@ impl Session {
             Request::Paste { text } => self.paste_text(text),
             Request::Reveal => Action::default(),
             Request::Prompt { phase, text } => self.prompt(phase, text),
+            Request::CommandLine { phase, text } => self.command_line(phase, &text),
             Request::Clipboard { token, text } => {
                 let pending = self
                     .pending_clipboard
@@ -566,7 +575,7 @@ impl Session {
                 Some(PendingKey::Window | PendingKey::NewSplit) => Some("window"),
                 Some(PendingKey::Jump { .. }) => Some("jump"),
                 Some(_) => Some("target"),
-                None => None,
+                None => self.awaiting_register.then_some("target"),
             },
             "action": action,
         }))
@@ -1965,6 +1974,9 @@ impl Session {
             frame.shown = shown;
             frame.top = map(frame.top);
         }
+        if let Some(origin) = &mut self.goto_origin {
+            *origin = origin.clone().map(changes);
+        }
         if let Some(prompt) = &mut self.pending_prompt {
             prompt.selection = prompt.selection.clone().map(changes);
             prompt.top = prompt.top.map(map);
@@ -2810,6 +2822,72 @@ impl Session {
         }
         self.normalize();
         action
+    }
+
+    // Adapted from helix-term's execute_command_line and goto_line_number (MPL-2.0).
+    /// Runs `:goto 5`, `:g 5` or `:5`, and previews it while the user types. The host
+    /// looks up any other command.
+    fn command_line(&mut self, phase: PromptPhase, line: &str) -> Action {
+        let (command, rest, _) = command_line::split(line);
+        let args = if command.parse::<u64>().is_ok() && rest.trim().is_empty() {
+            command
+        } else if matches!(command, "goto" | "g") {
+            rest
+        } else {
+            return Action::default();
+        };
+        let submitted = matches!(phase, PromptPhase::Submit);
+        let result = if matches!(phase, PromptPhase::Cancel) {
+            self.cancel_goto();
+            Ok(())
+        } else {
+            self.preview_goto(args, submitted)
+        };
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        if submitted {
+            match result {
+                Ok(()) => {
+                    if let Some(origin) = self.goto_origin.take() {
+                        self.jumps.push(origin);
+                    }
+                }
+                Err(message) => action.message = Some(format!("'goto': {message}")),
+            }
+        }
+        action
+    }
+
+    fn preview_goto(&mut self, args: &str, submitted: bool) -> Result<(), String> {
+        let signature = Signature {
+            positionals: (1, Some(1)),
+            ..Signature::DEFAULT
+        };
+        let args = Args::parse(args, signature, submitted, |token| Ok(token.content))
+            .map_err(|error| error.to_string())?;
+        let Some(line) = args.first() else {
+            self.cancel_goto();
+            return Ok(());
+        };
+        self.goto_origin
+            .get_or_insert_with(|| self.selection.clone());
+        let line = line.parse::<u64>().map_err(|error| error.to_string())?;
+        // hx accepts line 0 but does not move to it.
+        if let Some(line) = line.checked_sub(1) {
+            let line = usize::try_from(line).unwrap_or(usize::MAX);
+            self.goto_line(line, self.mode == Mode::Select);
+            self.normalize();
+        }
+        Ok(())
+    }
+
+    fn cancel_goto(&mut self) {
+        if let Some(origin) = self.goto_origin.take() {
+            self.selection = origin;
+            self.normalize();
+        }
     }
 
     // Adapted from helix-term::commands::search_impl (MPL-2.0).

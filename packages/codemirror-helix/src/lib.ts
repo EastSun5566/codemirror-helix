@@ -72,6 +72,7 @@ import {
   readSyncRegister,
   defaultYankRegister,
 } from "./state";
+import type { HelixCommandLine } from "codemirror-helix-core/wasm";
 import { CommandPanel, panelStyles, panelTheme, statusPanel } from "./panels";
 import {
   MODE_EFF,
@@ -2127,8 +2128,8 @@ export function showHelixMessage(view: EditorView, message: CommandPanelMessage)
 }
 
 /** @internal */
-export function openHelixCommandPanel(view: EditorView) {
-  getCommandPanel(view).showCommandInput();
+export function openHelixCommandPanel(view: EditorView, run: HelixCommandLine) {
+  getCommandPanel(view).showCommandInput(run);
 }
 
 /** @internal */

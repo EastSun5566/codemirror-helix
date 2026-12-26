@@ -1,5 +1,6 @@
 import { EditorView, Panel } from "@codemirror/view";
 import { EditorSelection, type FacetReader, type Text } from "@codemirror/state";
+import type { HelixCommandLine } from "codemirror-helix-core/wasm";
 import type { CommandPanelMessage, TypableCommand } from "./lib";
 import {
   modeStatus,
@@ -165,8 +166,8 @@ export class CommandPanel implements Panel {
     this.showInput(input, label);
   }
 
-  showCommandInput() {
-    const input = this.commandInput();
+  showCommandInput(run?: HelixCommandLine) {
+    const input = this.commandInput(run);
 
     this.showInput(input, ":");
   }
@@ -212,9 +213,11 @@ export class CommandPanel implements Panel {
     onKeyDown,
     getPopup,
     getHistory,
+    onHistory,
     accept,
   }: {
     onInput: (value: string) => void;
+    onHistory?: (value: string) => void;
     onClose: (commit: boolean, value: string) => void;
     onKeyDown?: (event: KeyboardEvent) => void;
     getPopup: (value: string) => { help?: string; options: string[] };
@@ -320,6 +323,7 @@ export class CommandPanel implements Panel {
 
           input.value = value;
           input.selectionStart = value.length;
+          onHistory?.(value);
         }
       }
     });
@@ -327,7 +331,7 @@ export class CommandPanel implements Panel {
     return input;
   }
 
-  private commandInput() {
+  private commandInput(run?: HelixCommandLine) {
     const { view } = this;
 
     const initialSelection = view.state.selection;
@@ -341,6 +345,7 @@ export class CommandPanel implements Panel {
     const input = this.createInput({
       placeholder: readSyncRegister(view.state, ":")?.at(0)?.toString(),
       getHistory: () => this.view.state.field(registersHistoryField)[":"],
+      onHistory: (value) => run?.("update", value),
       onKeyDown(e) {
         if (e.isComposing) {
           return;
@@ -377,6 +382,14 @@ export class CommandPanel implements Panel {
           value = readSyncRegister(view.state, ":")?.at(0)?.toString() ?? "";
         }
 
+        if (run) {
+          this.clearMessage();
+          if (run(commit ? "submit" : "cancel", value)) {
+            this.closeInput(!this.message, false);
+            return;
+          }
+        }
+
         const [cmd, ...args] = value.trimEnd().split(/ +/);
 
         if (commit && cmd) {
@@ -399,7 +412,7 @@ export class CommandPanel implements Panel {
 
             return;
           }
-        } else if (!commit && isNumber(cmd)) {
+        } else if (!run && !commit && isNumber(cmd)) {
           view.dispatch({
             selection: initialSelection,
           });
@@ -414,6 +427,11 @@ export class CommandPanel implements Panel {
         this.closeInput();
       },
       onInput: (value) => {
+        if (run) {
+          run("update", value);
+          return;
+        }
+
         const args = value.split(/ +/);
 
         const cmd = args.at(0);

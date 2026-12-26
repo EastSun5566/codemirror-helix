@@ -327,7 +327,7 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               redo: () => this.engine?.handleKey("U") ?? false,
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
-              openCommandPanel: () => openHelixCommandPanel(view),
+              openCommandPanel: (run) => openHelixCommandPanel(view, run),
               getExternalCommand(name) {
                 const defined: object = view.state.facet(externalCommands);
                 const handler: unknown = Object.hasOwn(defined, name)

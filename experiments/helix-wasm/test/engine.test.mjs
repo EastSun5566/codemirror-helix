@@ -617,3 +617,42 @@ test("the jumplist follows edits made by the host and stays within its session",
   other.engine.handleKey("Ctrl-o");
   assert.deepEqual(other.engine.snapshot().selections, [{ anchor: 0, head: 1 }]);
 });
+
+test("the command line previews lines, restores them and reports errors", () => {
+  const prompts = [];
+  const calls = [];
+  const app = session("one\ntwo\nthree\n", undefined, {
+    onPrompt: (request) => prompts.push(request),
+    externalCommands: { open: (_context, args) => calls.push(args) },
+  });
+  const selected = () => app.engine.snapshot().selections;
+  const type = (text) => {
+    app.engine.handleKey(":");
+    const prompt = prompts.at(-1);
+    prompt.onInput(text);
+    return prompt;
+  };
+  let prompt = type("3");
+  assert.deepEqual(selected(), [{ anchor: 8, head: 9 }]);
+  prompt.onCancel();
+  assert.deepEqual(selected(), [{ anchor: 0, head: 1 }]);
+  type("goto 2").onSubmit("goto 2");
+  assert.deepEqual(selected(), [{ anchor: 4, head: 5 }]);
+  assert.deepEqual(app.errors, []);
+  type("goto x").onSubmit("goto x");
+  type("goto").onSubmit("goto");
+  type("open a b").onSubmit("open a b");
+  type("missing").onSubmit("missing");
+  assert.deepEqual(app.errors, [
+    "'goto': invalid digit found in string",
+    "'goto': expected exactly 1 argument, got 0",
+    "Unknown command",
+  ]);
+  assert.deepEqual(calls, [["a", "b"]]);
+
+  // The saved selection follows edits made while a line is previewed.
+  prompt = type("goto 3");
+  app.replace(0, 0, "zero\n");
+  prompt.onCancel();
+  assert.deepEqual(selected(), [{ anchor: 9, head: 10 }]);
+});

@@ -33,6 +33,8 @@ pasted text, and `3.` is one step to undo.
 `Ctrl-o` and `Ctrl-i` (or `Tab`) go back and forward through the jumplist. As in hx, `gg`,
 `ge`, `3G` and searches add to it, `Ctrl-s` saves the current selections, and edits move
 the saved ones. It covers one editor and keeps 30 entries.
+`:5`, `:g 5` and `:goto 5` go to a line, and preview it while you type. `Escape` returns to
+the previous selection, and `Ctrl-o` does so after `Enter`.
 `Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
 `C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
 `Space f`, `gd`, `gn` or `Ctrl-w v`, call the

@@ -100,7 +100,8 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
   showJumpLabels?(labels: readonly { at: number; label: string }[]): () => void;
   /** Put the row starting at `top` and the column `left` at the edges of the view. */
   scrollWindow?(target: { top?: number; left?: number }): void;
-  openCommandPanel?(): void;
+  /** `run` returns whether Helix itself defines the command. */
+  openCommandPanel?(run: HelixCommandLine): void;
   /** Find a command that `externalCommands` does not define. */
   getExternalCommand?(name: string): HelixExternalCommand | undefined;
   applyTransaction?(
@@ -113,6 +114,11 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
     cursor: number | undefined,
   ): void;
 }
+
+type PromptPhase = "update" | "submit" | "cancel";
+
+/** Runs the text typed after `:`, or previews it with "update". */
+export type HelixCommandLine = (phase: PromptPhase, text: string) => boolean;
 
 export interface WasmHelixEngine extends HelixEngine {
   /** `typed` marks changes that the user entered, which `.` repeats. */
@@ -175,7 +181,14 @@ const typableCommands: Partial<Record<HelixHostCommand, string>> = {
   goto_previous_buffer: ":buffer-previous",
 };
 
-const visibleRequests = new Set(["key", "paste", "prompt", "clipboard", "reveal"]);
+const visibleRequests = new Set([
+  "key",
+  "paste",
+  "prompt",
+  "commandLine",
+  "clipboard",
+  "reveal",
+]);
 
 function sameSelection(a: Selections, b: Selections) {
   return (
@@ -488,7 +501,7 @@ export function createWasmEngine(
         "remove-selections": "remove:",
         "global-search": "global-search:",
       };
-      const sendPrompt = (phase: "update" | "submit" | "cancel", text: string) => {
+      const sendPrompt = (phase: PromptPhase, text: string) => {
         if (!destroyed && !suspended) {
           apply(request({ type: "prompt", phase, text }));
         }
@@ -530,6 +543,22 @@ export function createWasmEngine(
         apply(request({ type: "clipboard", token: effect.token, text }));
       })
       .catch(report);
+  }
+
+  function commandLine(phase: PromptPhase, text: string) {
+    if (destroyed || suspended) {
+      return false;
+    }
+    const reply = request({ type: "commandLine", phase, text });
+    if (!reply.action.handled) {
+      return false;
+    }
+    const { message, ...action } = reply.action;
+    apply({ ...reply, action });
+    if (message) {
+      report(message);
+    }
+    return true;
   }
 
   function syncSelection() {
@@ -609,19 +638,26 @@ export function createWasmEngine(
         return true;
       }
       if (!awaitingKey && key === ":" && mode !== "insert") {
+        // The host opens the prompt, but the key still ends a count or register.
         if (adapter.openCommandPanel) {
-          adapter.openCommandPanel();
+          request({ type: "key", key });
+          adapter.openCommandPanel(commandLine);
           return true;
         }
         if (options.onPrompt && options.externalCommands) {
+          request({ type: "key", key });
+          let typed = "";
           const prompt: HelixPromptRequest = {
             kind: "command",
             label: ":",
             initialValue: "",
-            onInput() {},
-            onCancel() {},
+            onInput(text) {
+              typed = text;
+              commandLine("update", text);
+            },
+            onCancel: () => void commandLine("cancel", typed),
             onSubmit(command) {
-              if (!engine.runCommand(command)) {
+              if (!commandLine("submit", command) && !engine.runCommand(command)) {
                 report("Unknown command");
               }
             },

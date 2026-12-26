@@ -334,6 +334,62 @@ const jumping: Fixture[] = [
     { text: viewportText, start: [12, 4], keys, window: margins },
   ]),
 ];
+const typed = (command: string, end = "Enter") => [":", ...command, end];
+const commanding: Fixture[] = [
+  ...[
+    typed("3"),
+    typed("goto 3"),
+    typed("g 3"),
+    typed("goto  3 "),
+    typed("3 "),
+    typed("+3"),
+    typed("0"),
+    typed("99"),
+    typed("99999999999"),
+    typed("goto"),
+    typed("goto x"),
+    typed("goto 3 4"),
+    typed("goto '3'"),
+    typed("3x"),
+    typed("3", "Escape"),
+    typed("goto 3", "Escape"),
+    typed("goto x", "Escape"),
+    typed("goto 3x", "Escape"),
+    // hx keeps the previewed line once the text is no longer a command.
+    typed("3x", "Escape"),
+    [":", "3", "Backspace", "Escape"],
+    [":", "3", "Backspace", "4", "Enter", "Ctrl-o"],
+    [":", ..."goto 3", "Backspace", "Escape"],
+    [":", ..."goto 3", "Backspace", "4", "Enter", "Ctrl-o"],
+    [":", "3", "Backspace", "Escape", "l", ...typed("4"), "Ctrl-o"],
+    [...typed("3"), "Ctrl-o"],
+    [...typed("3"), "Ctrl-o", "Ctrl-i"],
+    [...typed("3", "Escape"), "g", "e", "Ctrl-o", "Ctrl-o"],
+    [...typed("0"), "l", "Ctrl-o"],
+    [...typed("goto x"), "l", "Ctrl-o"],
+    [...typed("goto 3 4"), "Ctrl-o"],
+    [...typed("3"), ...typed("4"), "2", "Ctrl-o"],
+    ["v", "l", ...typed("3")],
+    ["v", "l", ...typed("3"), "Ctrl-o"],
+    ["v", "l", ...typed("3", "Escape"), "l"],
+    ["%", "s", "a", "Enter", ")", ...typed("3")],
+    ["%", "s", "a", "Enter", ")", ...typed("3"), "Ctrl-o"],
+    ["%", "s", "a", "Enter", ")", ...typed("3", "Escape"), "d"],
+    ["2", ...typed("3"), "l"],
+    ["w", '"', ":", "y", "w", '"', ":", "p"],
+    [...typed("3"), "x", "d", "u"],
+  ].map((keys): Fixture => ({ text: lines, start: [2, 4], keys })),
+  ...[
+    [...typed("30"), "g", "t"],
+    [...typed("2"), "g", "t"],
+    [...typed("30", "Escape"), "g", "t"],
+    [...typed("30"), "Ctrl-o", "g", "t"],
+    [":", "3", "0", "Backspace", "Enter", "g", "b"],
+  ].flatMap((keys): Fixture[] => [
+    { text: viewportText, start: [12, 4], keys, window: scrolled },
+    { text: viewportText, start: [12, 4], keys, window: margins },
+  ]),
+];
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -390,6 +446,7 @@ const cases: Fixture[] = [
   ...repeating,
   ...spacing,
   ...jumping,
+  ...commanding,
   { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
@@ -1766,7 +1823,9 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
           ? "space "
           : jumping.includes(fixture)
             ? "jump "
-            : "";
+            : commanding.includes(fixture)
+              ? "command "
+              : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");
