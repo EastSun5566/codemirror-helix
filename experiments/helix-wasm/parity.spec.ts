@@ -510,6 +510,62 @@ const recording: Fixture[] = [
     }),
   ),
 ];
+const fromRegister: Fixture[] = [
+  ["w", '"', "a", "y", "g", "e", "i", "Ctrl-r", "a", "Escape"],
+  ["y", "w", "i", "x", "Ctrl-r", '"', "y", "Escape"],
+  ["y", "w", "a", "x", "Ctrl-r", '"', "y", "Escape"],
+  ["x", "y", "j", "i", "x", "Ctrl-r", '"', "y", "Escape"],
+  ["y", "j", "i", "x", "Ctrl-r", '"', "y", "Escape", "u"],
+  ["y", "j", "i", "x", "Ctrl-r", '"', "y", "Escape", "u", "u"],
+  ["y", "j", "i", "x", "Ctrl-r", '"', "y", "Escape", "u", "u", "u"],
+  ["y", "j", "i", "x", "Ctrl-r", '"', "Escape", "u", "U"],
+  // A key without a character only cancels the command.
+  ["y", "i", "x", "Ctrl-r", "Escape", '"', "y", "Escape"],
+  ["y", "i", "x", "Ctrl-r", "Enter", "y", "Escape"],
+  ["y", "i", "x", "Ctrl-r", "Backspace", "y", "Escape"],
+  ["y", "i", "x", "Ctrl-r", "Tab", "y", "Escape"],
+  ["i", "x", "Ctrl-r", "Ctrl-r", "y", "Escape"],
+  ["w", '"', "a", "y", "i", "Ctrl-r", "Alt-a", "Escape"],
+  ["w", '"', "a", "y", "i", "Ctrl-r", "Ctrl-a", "Escape"],
+  ["i", "x", "Ctrl-r", "z", "y", "Escape", "u"],
+  ["i", "x", "Ctrl-r", "_", "y", "Escape"],
+  // Several selections, with fewer values than cursors and with more.
+  [
+    "%",
+    "s",
+    "a",
+    "Enter",
+    "y",
+    "%",
+    "s",
+    "m",
+    "|",
+    "g",
+    "Enter",
+    "i",
+    "Ctrl-r",
+    '"',
+    "Escape",
+  ],
+  ["y", "%", "s", "m", "Enter", "i", "Ctrl-r", '"', "x", "Escape"],
+  ["%", "s", "a", "Enter", "i", "Ctrl-r", "#", ":", "Escape"],
+  ["%", "s", "e", "t", "a", "|", "o", "m", "Enter", "a", "Ctrl-r", ".", ":", "Escape"],
+  ["%", "s", "a", "Enter", '"', "#", "p"],
+  ["w", '"', ".", "p"],
+  ["%", "s", "a", "Enter", '"', "#", "R"],
+  ['"', ".", "q", "d"],
+  // The value of the system clipboard.
+  ["w", " ", "y", "j", "i", "x", "Ctrl-r", "+", "Escape"],
+  // hx repeats the command without the register, and the next key names one.
+  ["y", "i", "x", "Ctrl-r", '"', "y", "Escape", "j", ".", '"'],
+  ["y", "i", "x", "Ctrl-r", '"', "y", "Escape", "j", ".", "l", "l"],
+  ["y", "i", "x", "Ctrl-r", '"', "y", "Escape", "j", ".", "Escape", "l"],
+  ["y", "i", "x", "Ctrl-r", '"', "y", "Escape", "j", "2", ".", '"', "u"],
+  ["y", "i", "x", "Ctrl-r", '"', "y", "Escape", "j", ".", '"', ".", "l"],
+  ["y", "Q", "i", "x", "Ctrl-r", '"', "Escape", "Q", "l", "q", ...showMacro],
+  ["y", "i", "Ctrl-r", "Paste:Z", '"', "Escape"],
+  ["w", '"', "Alt-a", "y", '"', "a", "p"],
+].map((keys): Fixture => ({ text: lines, start: [1, 2], keys }));
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -568,6 +624,7 @@ const cases: Fixture[] = [
   ...jumping,
   ...commanding,
   ...recording,
+  ...fromRegister,
   { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
@@ -1628,6 +1685,7 @@ const terminalKeys: Readonly<Record<string, string | undefined>> = {
   Delete: "\x1b[3~",
   PageDown: "\x1b[6~",
   PageUp: "\x1b[5~",
+  "Ctrl-r": "\x12",
   "Ctrl-a": "\x01",
   "Ctrl-b": "\x02",
   "Ctrl-c": "\x03",
@@ -1970,7 +2028,9 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
               ? "command "
               : recording.includes(fixture)
                 ? "macro "
-                : "";
+                : fromRegister.includes(fixture)
+                  ? "register "
+                  : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");

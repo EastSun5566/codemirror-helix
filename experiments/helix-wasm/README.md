@@ -40,6 +40,8 @@ and `q` replays it. As in hx, the register holds the keys as text, such as `wd` 
 `ihi<esc>`, so `"@p` pastes them and yanked text can be replayed. Keys typed in prompts and
 in Insert mode are included, and pasted text is not. `[@]` in the status line shows that a
 macro is being recorded.
+In Insert mode, `Ctrl-r` and a register insert its text, as one step to undo. As in hx, `.`
+does not repeat the register but takes the next key as one.
 `Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
 `C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
 `Space f`, `gd`, `gn` or `Ctrl-w v`, call the

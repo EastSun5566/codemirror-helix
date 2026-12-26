@@ -709,3 +709,29 @@ test("macros record prompts and typed text, and report their state", async () =>
     "Invalid macro: Invalid key code 'bad'",
   ]);
 });
+
+test("Ctrl-r inserts the clipboard and gives up its register when interrupted", async () => {
+  let clipboard = "X";
+  const app = session("one\n", async () => clipboard);
+  const press = (...keys) => keys.map((key) => app.engine.handleKey(key));
+  press("i", "Ctrl-r", "+");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.equal(app.doc, "Xone\n");
+  assert.equal(app.engine.getMode(), "insert");
+
+  // The browser types the key once the command is cancelled.
+  assert.deepEqual(press("Ctrl-r", "Shift", "Escape", "a"), [true, false, true, false]);
+  assert.equal(app.engine.getMode(), "insert");
+  press("Ctrl-r");
+  app.engine.resetMode();
+  press("l");
+  assert.deepEqual(app.engine.snapshot().selections, [{ anchor: 2, head: 3 }]);
+
+  // Typing before the clipboard answers discards the paste.
+  press("i", "Ctrl-r", "+");
+  app.replace(0, 0, "a", true);
+  clipboard = "Y";
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.equal(app.doc, "aXone\n");
+  assert.equal(app.errors.length, 1);
+});

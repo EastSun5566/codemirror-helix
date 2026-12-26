@@ -381,6 +381,8 @@ pub struct Session {
     mode: Mode,
     count: Option<usize>,
     awaiting_register: bool,
+    /// `Ctrl-r` in Insert mode takes the next key as a register, in any mode.
+    awaiting_insertion: bool,
     register: Option<String>,
     default_register: String,
     registers: Registers,
@@ -438,6 +440,7 @@ impl Session {
             mode: init.mode,
             count: None,
             awaiting_register: false,
+            awaiting_insertion: false,
             register: None,
             default_register: init.default_register.unwrap_or_else(|| "\"".into()),
             registers: init.registers,
@@ -514,6 +517,7 @@ impl Session {
                 self.count = None;
                 self.register = None;
                 self.awaiting_register = false;
+                self.awaiting_insertion = false;
                 self.cancel_pending_key();
                 self.pending_prompt = None;
                 if self.mode == Mode::Insert {
@@ -529,6 +533,7 @@ impl Session {
                 let selection = decode_selection(&self.doc, selection)?;
                 self.pending_clipboard = None;
                 self.cancel_offset_preview();
+                self.awaiting_insertion = false;
                 self.selection = selection;
                 self.normalize();
                 Action::default()
@@ -623,7 +628,9 @@ impl Session {
                 Some(PendingKey::Window | PendingKey::NewSplit) => Some("window"),
                 Some(PendingKey::Jump { .. }) => Some("jump"),
                 Some(_) => Some("target"),
-                None => self.awaiting_register.then_some("target"),
+                None => {
+                    (self.awaiting_register || self.awaiting_insertion).then_some("target")
+                }
             },
             "action": action,
         }))
@@ -1225,6 +1232,7 @@ impl Session {
                     }
                     "PageUp" | "PageDown" => self.view_key(key, 1, &mut action),
                     "Ctrl-s" => self.commit_history(),
+                    "Ctrl-r" => self.awaiting_insertion = true,
                     _ => {
                         let mut chars = key.chars();
                         let typed = chars.next().filter(|_| chars.next().is_none());
@@ -1440,8 +1448,10 @@ impl Session {
 
     fn key(&mut self, key: &str) -> Action {
         let inserting = self.mode == Mode::Insert;
+        // As in hx, `.` repeats `Ctrl-r` without its register, and the next key names one.
+        let names_register = self.awaiting_insertion;
         let action = self.run_key(key);
-        if action.handled && self.replay.is_none() {
+        if action.handled && self.replay.is_none() && !names_register {
             if inserting {
                 self.last_insert.events.push(InsertEvent::Key(key.into()));
             } else if self.mode == Mode::Insert {
@@ -1469,6 +1479,12 @@ impl Session {
             handled: true,
             ..Action::default()
         };
+        if self.replay.is_none() && std::mem::take(&mut self.awaiting_insertion) {
+            if let Some(register) = register_name(key_value) {
+                return self.paste_register(register, PasteAt::Cursor, 1, self.mode);
+            }
+            return action;
+        }
         if key == "Escape" {
             // Leaving the sticky view keys also runs the usual Escape.
             if matches!(self.pending_key, Some(PendingKey::View { sticky: true })) {
@@ -1593,9 +1609,7 @@ impl Session {
         }
         if self.awaiting_register {
             self.awaiting_register = false;
-            if key.chars().count() == 1 {
-                self.register = Some(key.into());
-            }
+            self.register = register_name(key_value);
             return action;
         }
         if key == "\"" {
@@ -1698,7 +1712,7 @@ impl Session {
                 if matches!(register.as_str(), "+" | "*") {
                     return self.read_clipboard(register, ClipboardEdit::Replay, count);
                 }
-                let values = self.registers.get(&register).cloned().unwrap_or_default();
+                let values = self.read_register(&register);
                 return self.replay_macro(register, &values, count);
             }
             "Home" => self.goto_key("h", None),
@@ -3144,12 +3158,36 @@ impl Session {
     fn paste_yanked(&mut self, register: String, at: PasteAt, count: usize) -> Action {
         let mode = self.mode;
         self.normal_mode();
+        self.paste_register(register, at, count, mode)
+    }
+
+    fn paste_register(
+        &mut self,
+        register: String,
+        at: PasteAt,
+        count: usize,
+        mode: Mode,
+    ) -> Action {
         if matches!(register.as_str(), "+" | "*") {
             let edit = ClipboardEdit::Paste { at, mode };
             return self.read_clipboard(register, edit, count);
         }
-        let values = self.registers.get(&register).cloned().unwrap_or_default();
+        let values = self.read_register(&register);
         self.paste(&values, at, count, mode)
+    }
+
+    // Adapted from helix-view::register::Registers::read (MPL-2.0).
+    fn read_register(&self, register: &str) -> Vec<String> {
+        match register {
+            "_" => Vec::new(),
+            "#" => (1..=self.selection.len()).map(|i| i.to_string()).collect(),
+            "." => self
+                .selection
+                .fragments(self.doc.slice(..))
+                .map(|text| text.into_owned())
+                .collect(),
+            _ => self.registers.get(register).cloned().unwrap_or_default(),
+        }
     }
 
     fn replace_with_yanked(&mut self, register: String, count: usize) -> Action {
@@ -3157,7 +3195,7 @@ impl Session {
         if matches!(register.as_str(), "+" | "*") {
             return self.read_clipboard(register, ClipboardEdit::Replace, count);
         }
-        let values = self.registers.get(&register).cloned().unwrap_or_default();
+        let values = self.read_register(&register);
         self.replace_from_register(&values, count)
     }
 
@@ -3283,8 +3321,8 @@ impl Session {
         } else {
             PasteAt::Cursor
         };
-        // A paste is its own undo step, even in Insert mode.
         self.commit_history();
+        self.awaiting_insertion = false;
         let action = self.paste(&[text], at, count, mode);
         self.commit_history();
         if mode == Mode::Select {
@@ -3302,6 +3340,10 @@ impl Session {
         let Some(last) = values.last() else {
             return action;
         };
+        // A paste in Insert mode is its own undo step.
+        if mode == Mode::Insert {
+            self.commit_history();
+        }
         let linewise = values.iter().any(|value| value.ends_with(['\n', '\r']));
         let mut values = values.iter().chain(std::iter::repeat(last));
         let mut offset = 0;
@@ -3356,6 +3398,9 @@ impl Session {
             ));
         }
         action.changes = self.edit(transaction);
+        if mode == Mode::Insert {
+            self.commit_history();
+        }
         action
     }
 }
@@ -3598,6 +3643,10 @@ fn key_character(key: &str) -> Option<char> {
             chars.next().filter(|_| chars.next().is_none())
         }
     }
+}
+
+fn register_name(key: &str) -> Option<String> {
+    surround_character(key).map(String::from)
 }
 
 fn surround_character(key: &str) -> Option<char> {
