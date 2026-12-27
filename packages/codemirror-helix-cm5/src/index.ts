@@ -97,8 +97,24 @@ function createPanel(editor: CodeMirror.Editor) {
       }
     };
     input.addEventListener("input", () => request.onInput(input.value));
+    const history = request.history ?? [];
+    let entry: number | undefined;
     input.addEventListener("keydown", (event) => {
       event.stopPropagation();
+      const key = normalizeHelixKey(event);
+      const older = key === "ArrowUp" || key === "Ctrl-p";
+      if ((older || key === "ArrowDown" || key === "Ctrl-n") && !event.isComposing) {
+        event.preventDefault();
+        if (history.length) {
+          // As in hx, going forward first starts at the oldest entry.
+          entry = older
+            ? Math.min((entry ?? -1) + 1, history.length - 1)
+            : Math.max((entry ?? history.length) - 1, 0);
+          input.value = history[entry];
+          request.onInput(input.value, true);
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         request.onCancel();
@@ -160,6 +176,10 @@ export function attachHelix(
   const hadRootClass = wrapper.classList.contains("cm-helix");
   const hadFatCursorClass = wrapper.classList.contains("cm-fat-cursor");
   const panel = createPanel(editor);
+  const clearMessage = () => panel.setMessage("");
+  // As in hx, any input clears the last message, so listen before the engine reports one.
+  editor.on("mousedown", clearMessage);
+  editor.on("paste", clearMessage);
   let mutationDepth = 0;
   let destroyed = false;
 
@@ -355,7 +375,12 @@ export function attachHelix(
     ) {
       return;
     }
-    const handled = engine.handleKey(normalizeHelixKey(event));
+    const key = normalizeHelixKey(event);
+    // A terminal does not report a lone modifier or keys such as Cmd-C.
+    if (!/(^|-)((Shift|Control|Alt|Meta)$|Meta-)/u.test(key)) {
+      clearMessage();
+    }
+    const handled = engine.handleKey(key);
     if (!handled && event.metaKey && engine.getMode() !== "insert") {
       // Keep browser shortcuts such as Cmd-C without running an editor command.
       (event as KeyboardEvent & { codemirrorIgnore?: boolean }).codemirrorIgnore = true;
@@ -398,6 +423,8 @@ export function attachHelix(
         return;
       }
       destroyed = true;
+      editor.off("mousedown", clearMessage);
+      editor.off("paste", clearMessage);
       editor.off("keydown", onKeyDown);
       editor.off("beforeChange", onBeforeChange);
       editor.removeKeyMap(localKeyMap);

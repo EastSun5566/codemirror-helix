@@ -378,6 +378,26 @@ const commanding: Fixture[] = [
     ["2", ...typed("3"), "l"],
     ["w", '"', ":", "y", "w", '"', ":", "p"],
     [...typed("3"), "x", "d", "u"],
+    // The history is in the `:` register.
+    [...typed("3"), "g", "g", ":", "Enter"],
+    [...typed("3"), "g", "g", ":", "Enter", "Ctrl-o"],
+    [":", "Enter", "l"],
+    [":", "ArrowUp", "3", "Enter"],
+    [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "Enter"],
+    [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "ArrowUp", "Enter"],
+    [
+      ...[...typed("3"), ...typed("4"), "g", "g", ":"],
+      ...["ArrowUp", "ArrowUp", "ArrowUp", "ArrowDown", "Escape", "l"],
+    ],
+    [...typed("3"), ...typed("4"), "g", "g", ":", "5", "ArrowUp", "ArrowUp", "Enter"],
+    [...typed("goto x"), ...typed("4"), "g", "g", ":", "ArrowUp", "ArrowUp", "Enter"],
+    // Going through the history first restores the previous selection.
+    [...typed("goto x"), "g", "g", "l", ":", "4", "ArrowUp", "Enter"],
+    [...typed("4"), "g", "g", ":", "ArrowUp", "Backspace", "3", "Enter", "Ctrl-o"],
+    ["/", "m", "Enter", "/", "p", "Enter", "g", "e", "/", "ArrowUp", "ArrowUp", "Enter"],
+    ["/", "m", "Enter", "g", "g", "/", "ArrowUp", "Escape", "l"],
+    ["/", "m", "Enter", "%", "s", "ArrowUp", "Enter", "d"],
+    ["w", '"', "a", "y", '"', "a", "/", "ArrowUp", "Enter"],
   ].map((keys): Fixture => ({ text: lines, start: [2, 4], keys })),
   ...[
     [...typed("30"), "g", "t"],
@@ -1966,6 +1986,56 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
       return scrollY;
     });
     expect(scrolled).toBe(0);
+  });
+
+  it("clears the CM5 message with the next input", async () => {
+    await browser.execute(() => {
+      window.helixWasmPoc.reset("one two\n", 0);
+      window.helixWasmPoc.cm5.focus();
+    });
+    const message = $("#cm5 .cm-helix-message");
+    const fail = async () => {
+      for (const key of ['"', "z", "q"]) {
+        await press(key);
+      }
+      await expect(message).toHaveText("Register [z] empty");
+    };
+    for (const key of ["l", "Ctrl-s", "Alt-;", "Shift-Tab", "Paste:x"]) {
+      await fail();
+      await press(key);
+      const next = key === "Ctrl-s" ? "Selection saved to jumplist" : "";
+      await expect(message).toHaveText(next);
+    }
+    await fail();
+    await browser.action("key").down(Key.Shift).up(Key.Shift).perform();
+    await expect(message).toHaveText("Register [z] empty");
+    await $("#cm5 .CodeMirror-line").click();
+    await expect(message).toHaveText("");
+  });
+
+  it("goes back to the oldest command first with ArrowDown in CM5", async () => {
+    await browser.execute(() => {
+      window.helixWasmPoc.reset("one two\n", 0);
+      window.helixWasmPoc.cm5.focus();
+    });
+    for (const key of [...typed("1"), ...typed("open  x"), ...typed("open  x"), ":"]) {
+      await press(key);
+    }
+    const input = $("#cm5 .cm-helix-prompt input");
+    for (const [key, value] of [
+      ["ArrowDown", "1"],
+      ["ArrowUp", "1"],
+      ["Ctrl-n", "open  x"],
+      ["Ctrl-n", "open  x"],
+      ["Ctrl-p", "1"],
+    ]) {
+      await press(key);
+      await expect(input).toHaveValue(value);
+    }
+    await press("Escape");
+    expect(
+      await browser.execute(() => window.helixWasmPoc.readRegister("cm5", ":")),
+    ).toEqual(["open  x", "1"]);
   });
 
   it("shows the register of a macro while it is recorded", async () => {

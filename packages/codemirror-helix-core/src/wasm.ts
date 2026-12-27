@@ -123,11 +123,12 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
   ): void;
 }
 
-type PromptPhase = "update" | "submit" | "cancel";
+type PromptPhase = "update" | "recall" | "submit" | "cancel";
 
 /**
- * Runs the text after `:`, or previews it with "update". Pass `typed` if the user typed
- * something else, such as nothing to repeat the last command.
+ * Runs the text after `:`, or previews it with "update", or with "recall" if it comes from
+ * the history. Pass `typed` if the user typed something else, such as nothing to repeat the
+ * last command.
  */
 export type HelixCommandLine = (
   phase: PromptPhase,
@@ -166,6 +167,7 @@ type HostEffect =
         | "keep-selections"
         | "remove-selections"
         | "global-search";
+      history: string[];
     }
   | { type: "command"; name: HelixHostCommand; count: number; args: string[] }
   | { type: "replay"; register: string; keys: string[]; count: number };
@@ -666,6 +668,7 @@ export function createWasmEngine(
             : "selection-search",
         label: labels[effect.kind],
         initialValue: "",
+        history: effect.history,
         onInput: (text) => sendPrompt("update", text),
         onSubmit: (text) => sendPrompt("submit", text),
         onCancel: () => sendPrompt("cancel", ""),
@@ -721,6 +724,27 @@ export function createWasmEngine(
       report(message);
     }
     return true;
+  }
+
+  const commandHistory = () => state().registers[":"] ?? [];
+
+  /** Run a command line, or the last one again if nothing was typed. */
+  function submitCommand(typed: string) {
+    if (destroyed || suspended) {
+      return;
+    }
+    const { registers } = state();
+    const history = registers[":"] ?? [];
+    if (typed && typed !== history[0]) {
+      request({
+        type: "registers",
+        registers: { ...registers, ":": [typed, ...history] },
+      });
+    }
+    const line = typed || history[0] || "";
+    if (!commandLine("submit", line, typed) && line.trim() && !engine.runCommand(line)) {
+      report("Unknown command");
+    }
   }
 
   function syncSelection() {
@@ -824,16 +848,17 @@ export function createWasmEngine(
             kind: "command",
             label: ":",
             initialValue: "",
-            onInput(text) {
+            history: commandHistory(),
+            onInput(text, recalled) {
               typed = text;
-              commandLine("update", text);
+              commandLine(recalled ? "recall" : "update", text);
             },
             onCancel: () => void commandLine("cancel", typed),
             onSubmit(command) {
               if (adapter.submitCommand) {
                 adapter.submitCommand(commandLine, command);
-              } else if (!commandLine("submit", command) && !engine.runCommand(command)) {
-                report("Unknown command");
+              } else {
+                submitCommand(command);
               }
             },
           };

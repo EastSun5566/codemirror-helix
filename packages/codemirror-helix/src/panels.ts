@@ -215,7 +215,8 @@ export class CommandPanel implements Panel {
           request.onCancel();
         }
       },
-      getHistory: () => undefined,
+      getHistory: () => [...(request.history ?? [])].reverse(),
+      onHistory: (value) => request.onInput(value, true),
       getPopup: () => ({ options: [] }),
     });
     input.value = request.initialValue;
@@ -377,7 +378,7 @@ export class CommandPanel implements Panel {
     const input = this.createInput({
       placeholder: readSyncRegister(view.state, ":")?.at(0)?.toString(),
       getHistory: () => this.view.state.field(registersHistoryField)[":"],
-      onHistory: (value) => run?.("update", value),
+      onHistory: (value) => run?.("recall", value),
       onKeyDown(e) {
         if (e.isComposing) {
           return;

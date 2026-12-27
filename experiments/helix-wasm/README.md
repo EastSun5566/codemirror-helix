@@ -34,7 +34,8 @@ pasted text, and `3.` is one step to undo.
 `ge`, `3G` and searches add to it, `Ctrl-s` saves the current selections, and edits move
 the saved ones. It covers one editor and keeps 30 entries.
 `:5`, `:g 5` and `:goto 5` go to a line, and preview it while you type. `Escape` returns to
-the previous selection, and `Ctrl-o` does so after `Enter`.
+the previous selection, and `Ctrl-o` does so after `Enter`. `Enter` alone repeats the last
+command, and `ArrowUp` goes back through the history of any prompt.
 `Q` records a macro in register `@`, or in the one selected with `"`, until the next `Q`,
 and `q` replays it. As in hx, the register holds the keys as text, such as `wd` or
 `ihi<esc>`, so `"@p` pastes them and yanked text can be replayed. Keys typed in prompts and

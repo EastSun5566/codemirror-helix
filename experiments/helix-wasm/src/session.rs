@@ -174,6 +174,8 @@ enum Effect {
     },
     Prompt {
         kind: PromptKind,
+        /// The entries of its register, from the newest.
+        history: Vec<String>,
     },
     JumpLabels {
         labels: Vec<JumpLabel>,
@@ -247,6 +249,8 @@ enum PromptKind {
 #[serde(rename_all = "lowercase")]
 pub enum PromptPhase {
     Update,
+    /// Update to an earlier entry, for which hx first cancels the preview.
+    Recall,
     Submit,
     Cancel,
 }
@@ -583,11 +587,25 @@ impl Session {
             Request::Reveal => Action::default(),
             Request::Prompt { phase, text } => {
                 self.record_prompt(&phase, &text, recorded);
+                // Every update starts at the original selection.
+                let phase = match phase {
+                    PromptPhase::Recall => PromptPhase::Update,
+                    phase => phase,
+                };
                 self.prompt(phase, text)
             }
             Request::CommandLine { phase, text, typed } => {
+                let previous = self.prompt_text.clone();
                 self.record_prompt(&phase, &typed, recorded);
-                self.command_line(phase, &text)
+                if matches!(phase, PromptPhase::Recall) {
+                    let mut action = self.command_line(PromptPhase::Cancel, &previous);
+                    let update = self.command_line(PromptPhase::Update, &text);
+                    action.handled |= update.handled;
+                    action.include(update);
+                    action
+                } else {
+                    self.command_line(phase, &text)
+                }
             }
             Request::Clipboard { token, text } => {
                 let pending = self
@@ -995,7 +1013,7 @@ impl Session {
     /// Records how the text in the prompt changed as keys typed at its end.
     fn record_prompt(&mut self, phase: &PromptPhase, text: &str, recorded: bool) {
         let end = match phase {
-            PromptPhase::Update => None,
+            PromptPhase::Update | PromptPhase::Recall => None,
             PromptPhase::Submit => Some("Enter"),
             PromptPhase::Cancel => Some("Escape"),
         };
@@ -1874,13 +1892,14 @@ impl Session {
                 if matches!(kind, PromptKind::Search | PromptKind::BackwardSearch) {
                     self.last_search_register = register.clone();
                 }
+                let history = self.read_register(&register);
                 self.pending_prompt = Some(PendingPrompt {
                     kind,
                     selection: self.selection.clone(),
                     top: self.frame.as_ref().map(|frame| frame.top),
                     register,
                 });
-                action.effect = Some(Effect::Prompt { kind });
+                action.effect = Some(Effect::Prompt { kind, history });
             }
             "n" | "N" => {
                 let search_register = explicit_register
@@ -3233,13 +3252,14 @@ impl Session {
                 let register = register.unwrap_or_else(|| "/".into());
                 let kind = PromptKind::GlobalSearch;
                 self.last_search_register = register.clone();
+                let history = self.read_register(&register);
                 self.pending_prompt = Some(PendingPrompt {
                     kind,
                     selection: self.selection.clone(),
                     top: None,
                     register,
                 });
-                action.effect = Some(Effect::Prompt { kind });
+                action.effect = Some(Effect::Prompt { kind, history });
             }
             "w" => {
                 self.count = count_prefix;

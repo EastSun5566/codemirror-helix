@@ -39,7 +39,10 @@ export interface HelixPromptRequest {
   kind: "command" | "search" | "selection-search" | "global-search";
   label: string;
   initialValue: string;
-  onInput(value: string): void;
+  /** Earlier entries from the newest, which the arrow keys go through. */
+  history?: readonly string[];
+  /** `recalled` marks a value from the history. */
+  onInput(value: string, recalled?: boolean): void;
   onSubmit(value: string): void;
   onCancel(): void;
 }
