@@ -866,6 +866,10 @@ test("options start from the configuration and change for one session", () => {
       "editor.auto-pairs": { "<": ">" },
       "editor.default-yank-register": "a",
       "editor.smart-tab.enable": false,
+      "editor.continue-comments": false,
+      "editor.indent-heuristic": "simple",
+      "editor.jump-label-alphabet": "abc",
+      "editor.search.wrap-around": false,
     },
   });
   assert.equal(run("get scrolloff"), "2");
@@ -873,6 +877,18 @@ test("options start from the configuration and change for one session", () => {
   assert.equal(run("get auto-pairs"), '{"<":">"}');
   assert.equal(run("get default-yank-register"), '"a"');
   assert.equal(run("get smart-tab.enable"), "false");
+  assert.equal(run("get continue-comments"), "false");
+  assert.equal(run("get indent-heuristic"), '"simple"');
+  assert.equal(run("get jump-label-alphabet"), '"abc"');
+  assert.equal(run("get search"), '{"smart-case":true,"wrap-around":false}');
+  assert.equal(
+    run("toggle jump-label-alphabet aa"),
+    "'toggle-option': Failed to parse config: jump-label-alphabet must contain unique characters",
+  );
+  assert.equal(
+    run("toggle indent-heuristic simple hybrid"),
+    `'indent-heuristic' is now set to "hybrid"`,
+  );
   assert.equal(
     run("get soft-wrap.enable"),
     "'get-option': Unknown key `soft-wrap.enable`",
@@ -886,6 +902,24 @@ test("options start from the configuration and change for one session", () => {
   );
   assert.equal(commandLine("one\n").run("get scrolloff"), "5");
   assert.equal(app.doc, "one\n");
+});
+
+test("repeated searches tell that they wrapped or found nothing", () => {
+  const { app, messages, run } = commandLine("one two one\n", undefined, {
+    init: { registers: { "/": ["one"] }, search: "one" },
+  });
+  const press = (key) => {
+    messages.length = 0;
+    app.engine.handleKey(key);
+    return messages.map(({ type, message }) => [type, message]);
+  };
+  assert.deepEqual(press("n"), []);
+  assert.deepEqual(press("n"), [["message", "Wrapped around document"]]);
+  assert.deepEqual(press("N"), [["message", "Wrapped around document"]]);
+  run("set search.wrap-around false");
+  assert.deepEqual(press("n"), [["error", "No more matches"]]);
+  assert.deepEqual(press("N"), []);
+  assert.deepEqual(press("N"), [["error", "No more matches"]]);
 });
 
 test("set-language changes the comments and indentation, not the text", () => {

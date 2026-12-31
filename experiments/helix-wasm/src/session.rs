@@ -1,9 +1,9 @@
 mod commands;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use commands::COMMANDS;
-use helix_core::syntax::config::{AutoPairConfig, BlockCommentToken};
+use helix_core::syntax::config::{AutoPairConfig, BlockCommentToken, IndentationHeuristic};
 use helix_core::{
     Assoc, LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
     Tendril, Transaction,
@@ -21,14 +21,13 @@ use helix_core::{
     unicode::segmentation::UnicodeSegmentation,
 };
 use helix_stdx::rope::{self, RopeSliceExt};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 
 use crate::jumps::JumpList;
 use crate::macros::{parse_macro, write_key};
 use crate::navigation::{
-    CharacterMotion, JUMP_ALPHABET, RepeatableMotion, SyntaxSelectionMotion, jump_selection,
-    jump_words,
+    CharacterMotion, RepeatableMotion, SyntaxSelectionMotion, jump_selection, jump_words,
 };
 use crate::selection::{
     ContentRotation, align_selections, copy_selection_on_line, increment_selections,
@@ -88,6 +87,11 @@ pub struct Init {
     text_width: Option<usize>,
     #[serde(default)]
     wrap_at_text_width: bool,
+    continue_comments: Option<bool>,
+    indent_heuristic: Option<IndentationHeuristic>,
+    jump_label_alphabet: Option<JumpAlphabet>,
+    #[serde(default)]
+    search: Search,
 }
 
 #[derive(Deserialize)]
@@ -106,12 +110,73 @@ struct Config {
     default_yank_register: char,
     text_width: usize,
     smart_tab: SmartTab,
+    continue_comments: bool,
+    indent_heuristic: IndentationHeuristic,
+    jump_label_alphabet: JumpAlphabet,
+    search: Search,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SmartTab {
     enable: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", default, deny_unknown_fields)]
+struct Search {
+    smart_case: bool,
+    wrap_around: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            smart_case: true,
+            wrap_around: true,
+        }
+    }
+}
+
+impl Search {
+    fn regex(&self, query: &str) -> Option<rope::Regex> {
+        let case_insensitive = self.smart_case && !query.chars().any(char::is_uppercase);
+        rope::RegexBuilder::new()
+            .syntax(
+                rope::Config::new()
+                    .case_insensitive(case_insensitive)
+                    .multi_line(true),
+            )
+            .build(query)
+            .ok()
+    }
+}
+
+/// The characters of the labels that `gw` shows, which a config writes as one string.
+struct JumpAlphabet(Vec<char>);
+
+impl Default for JumpAlphabet {
+    fn default() -> Self {
+        Self(('a'..='z').collect())
+    }
+}
+
+impl Serialize for JumpAlphabet {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0.iter().collect::<String>())
+    }
+}
+
+impl<'de> Deserialize<'de> for JumpAlphabet {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let chars: Vec<_> = String::deserialize(deserializer)?.chars().collect();
+        if chars.iter().collect::<BTreeSet<_>>().len() != chars.len() {
+            return Err(de::Error::custom(
+                "jump-label-alphabet must contain unique characters",
+            ));
+        }
+        Ok(Self(chars))
+    }
 }
 
 /// What the pinned Helix languages.toml sets for a bundled language.
@@ -532,6 +597,10 @@ impl Session {
             smart_tab: SmartTab {
                 enable: init.smart_tab.unwrap_or(true),
             },
+            continue_comments: init.continue_comments.unwrap_or(true),
+            indent_heuristic: init.indent_heuristic.unwrap_or_default(),
+            jump_label_alphabet: init.jump_label_alphabet.unwrap_or_default(),
+            search: init.search,
         };
         #[cfg(target_os = "wasi")]
         let syntax = crate::syntax::SyntaxSession::new(init.language.as_deref(), &doc);
@@ -1007,9 +1076,13 @@ impl Session {
             } else {
                 line_end_char_index(&text, preceding_line)
             };
-            let (mut prefix, token) =
-                self.indent_and_comment_for_newline(current_line, preceding_line, insert_at);
-            if let Some(token) = token.filter(|_| continue_comment) {
+            let (mut prefix, token) = self.indent_and_comment_for_newline(
+                current_line,
+                preceding_line,
+                insert_at,
+                continue_comment,
+            );
+            if let Some(token) = token {
                 prefix.push_str(token);
                 prefix.push(' ');
             }
@@ -1398,29 +1471,30 @@ impl Session {
             let start = text.line_to_char(line);
             let mut insert = ending.to_owned();
 
-            let (from, to, closing_indent) =
-                if let Some(last) = text.slice(start..cursor).last_non_whitespace_char() {
-                    let from = (start + last + 1).clamp(previous_cursor, cursor);
-                    previous_cursor = cursor;
-                    let (indent, token) = self.indent_and_comment_for_newline(line, line, cursor);
-                    insert.push_str(&indent);
-                    let close = if let Some(token) = token {
-                        insert.push_str(token);
-                        insert.push(' ');
-                        None
-                    } else if text
-                        .get_char(cursor)
-                        .is_some_and(|next| self.is_pair(text.char(cursor - 1), next))
-                    {
-                        insert.push_str(self.indent_style.as_str());
-                        Some(indent)
-                    } else {
-                        None
-                    };
-                    (from, cursor, close)
+            let (from, to, closing_indent) = if let Some(last) =
+                text.slice(start..cursor).last_non_whitespace_char()
+            {
+                let from = (start + last + 1).clamp(previous_cursor, cursor);
+                previous_cursor = cursor;
+                let (indent, token) = self.indent_and_comment_for_newline(line, line, cursor, true);
+                insert.push_str(&indent);
+                let close = if let Some(token) = token {
+                    insert.push_str(token);
+                    insert.push(' ');
+                    None
+                } else if text
+                    .get_char(cursor)
+                    .is_some_and(|next| self.is_pair(text.char(cursor - 1), next))
+                {
+                    insert.push_str(self.indent_style.as_str());
+                    Some(indent)
                 } else {
-                    (start, start, None)
+                    None
                 };
+                (from, cursor, close)
+            } else {
+                (start, start, None)
+            };
 
             let removed = (to - from) as isize;
             let cursor_offset = offset + insert.chars().count() as isize - removed;
@@ -1546,10 +1620,13 @@ impl Session {
         current: usize,
         preceding: usize,
         insert_at: usize,
+        continue_comment: bool,
     ) -> (String, Option<&str>) {
         let text = self.doc.slice(..);
         let token = self.line_comment.as_deref().filter(|token| {
-            !token.is_empty()
+            continue_comment
+                && self.config.continue_comments
+                && !token.is_empty()
                 && comment::get_comment_token(text, std::slice::from_ref(token), current).is_some()
         });
         let line = text.line(current);
@@ -1567,6 +1644,7 @@ impl Session {
         if let Some(syntax) = &self.syntax {
             return syntax.indent_for_newline(
                 text,
+                &self.config.indent_heuristic,
                 &self.indent_style,
                 self.tab_width,
                 _preceding,
@@ -2095,13 +2173,22 @@ impl Session {
                     .get(search_register)
                     .and_then(|values| values.first())
                 {
-                    if let Some(regex) = search_regex(query) {
+                    if let Some(regex) = self.config.search.regex(query) {
                         for _ in 0..count {
-                            if !self.find_match(&regex, key == "N", self.mode == Mode::Select) {
-                                action.message = Some("No more matches".into());
-                                break;
+                            match self.find_match(&regex, key == "N", self.mode == Mode::Select) {
+                                Ok(false) => (),
+                                Ok(true) => {
+                                    action.message = Some("Wrapped around document".into());
+                                }
+                                Err(error) => {
+                                    action.message = None;
+                                    action.error = Some(error.into());
+                                    break;
+                                }
                             }
                         }
+                    } else {
+                        action.error = Some(format!("Invalid regex: {query}"));
                     }
                 }
             }
@@ -2530,23 +2617,20 @@ impl Session {
             let Ok(first) = char_offset(&self.doc, window.rows[0]) else {
                 return;
             };
-            let words = jump_words(text, self.selection.primary(), first, window.height);
+            let alphabet = &self.config.jump_label_alphabet.0;
+            let limit = alphabet.len().pow(2);
+            let words = jump_words(text, self.selection.primary(), first, window.height, limit);
             if words.is_empty() {
                 return;
             }
-            let alphabet_len = JUMP_ALPHABET.len();
             let labels = words
                 .iter()
                 .enumerate()
                 .map(|(i, word)| {
                     let at = self.doc.char_to_utf16_cu(word.from());
-                    let label = [
-                        JUMP_ALPHABET[i / alphabet_len],
-                        JUMP_ALPHABET[i % alphabet_len],
-                    ]
-                    .into_iter()
-                    .map(char::from)
-                    .collect();
+                    let label = [alphabet[i / alphabet.len()], alphabet[i % alphabet.len()]]
+                        .into_iter()
+                        .collect();
                     (at, JumpLabel { at, label })
                 })
                 .collect::<BTreeMap<_, _>>()
@@ -2578,10 +2662,10 @@ impl Session {
     }
 
     fn jump_key(&mut self, key: &str, words: Vec<Range>, first: Option<usize>) {
-        let [ch] = key.as_bytes() else {
-            return;
-        };
-        let Some(index) = JUMP_ALPHABET.iter().position(|candidate| candidate == ch) else {
+        let alphabet = &self.config.jump_label_alphabet.0;
+        let Some(index) =
+            key_character(key).and_then(|ch| alphabet.iter().position(|&label| label == ch))
+        else {
             return;
         };
         if let Some(first) = first {
@@ -2590,7 +2674,7 @@ impl Session {
                     jump_selection(target, self.selection.primary(), self.mode == Mode::Select);
             }
         } else {
-            let first = index * JUMP_ALPHABET.len();
+            let first = index * alphabet.len();
             if first <= words.len() {
                 self.pending_key = Some(PendingKey::Jump {
                     words,
@@ -3167,7 +3251,7 @@ impl Session {
             }
             return action;
         }
-        let regex = search_regex(&query);
+        let regex = self.config.search.regex(&query);
         let cancelled = matches!(phase, PromptPhase::Cancel);
         // An emptied prompt keeps showing its last preview, as in hx.
         if cancelled || !query.is_empty() {
@@ -3185,7 +3269,8 @@ impl Session {
                 }
                 match prompt.kind {
                     PromptKind::Search | PromptKind::BackwardSearch => {
-                        self.find_match(
+                        // Only `n` and `N` tell how the search went.
+                        let _ = self.find_match(
                             &regex,
                             matches!(prompt.kind, PromptKind::BackwardSearch),
                             self.mode == Mode::Select,
@@ -3238,8 +3323,14 @@ impl Session {
         action
     }
 
+    /// Returns whether the search went past an end of the document.
     // Adapted from helix-term::commands::search_impl (MPL-2.0).
-    fn find_match(&mut self, regex: &rope::Regex, backwards: bool, extend: bool) -> bool {
+    fn find_match(
+        &mut self,
+        regex: &rope::Regex,
+        backwards: bool,
+        extend: bool,
+    ) -> Result<bool, &'static str> {
         let text = self.doc.slice(..);
         let primary = self.selection.primary();
         let start = text.char_to_byte(if backwards {
@@ -3247,19 +3338,24 @@ impl Session {
         } else {
             graphemes::ensure_grapheme_boundary_next(text, primary.to())
         });
-        let found = if backwards {
-            regex
-                .find_iter(text.regex_input_at_bytes(..start))
-                .last()
-                .or_else(|| regex.find_iter(text.regex_input_at_bytes(start..)).last())
+        let mut found = if backwards {
+            regex.find_iter(text.regex_input_at_bytes(..start)).last()
         } else {
-            regex
-                .find(text.regex_input_at_bytes(start..))
-                .or_else(|| regex.find(text.regex_input()))
+            regex.find(text.regex_input_at_bytes(start..))
         };
-        let Some(found) = found.filter(|m| m.end() != 0) else {
-            return false;
-        };
+        let wrapped = found.is_none();
+        if wrapped && self.config.search.wrap_around {
+            found = if backwards {
+                regex.find_iter(text.regex_input_at_bytes(start..)).last()
+            } else {
+                regex.find(text.regex_input())
+            };
+        }
+        let found = found.ok_or("No more matches")?;
+        if found.end() == 0 {
+            // An empty match at the start selects nothing.
+            return Ok(wrapped);
+        }
         let range = Range::new(
             text.byte_to_char(found.start()),
             text.byte_to_char(found.end()),
@@ -3274,7 +3370,7 @@ impl Session {
         };
         self.normalize();
         self.center_hidden_cursor();
-        true
+        Ok(wrapped)
     }
 
     // Search history keeps its newest entry first, as hx reads it.
@@ -3955,15 +4051,4 @@ fn syntax_object_name(ch: char) -> Option<&'static str> {
         'T' => Some("test"),
         _ => None,
     }
-}
-
-fn search_regex(query: &str) -> Option<rope::Regex> {
-    rope::RegexBuilder::new()
-        .syntax(
-            rope::Config::new()
-                .case_insensitive(!query.chars().any(char::is_uppercase))
-                .multi_line(true),
-        )
-        .build(query)
-        .ok()
 }

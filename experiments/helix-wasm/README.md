@@ -49,8 +49,11 @@ These commands run as in hx, with its aliases, flags, quotes and variables such 
 
 `:set-language` accepts the languages listed below and `text`. It changes what Helix does,
 not the highlighting of CodeMirror. The options are `scrolloff`, `auto-pairs`, `text-width`,
-`default-yank-register` and `smart-tab.enable`, and change for one editor only. The text
-width where lines wrap stays as configured. Other commands, such as `:write`, call the
+`default-yank-register`, `smart-tab.enable`, `continue-comments`, `indent-heuristic`,
+`jump-label-alphabet`, `search.smart-case` and `search.wrap-around`, and change for one
+editor only. Their first values come from the configuration, such as
+`config["editor.search.smart-case"]`. The text width where lines wrap stays as configured,
+and an external `global_search` command decides itself which matches ignore case. Other commands, such as `:write`, call the
 external command with that name. `:line-ending` is one of them, because CodeMirror does not
 keep line endings in its text.
 `Q` records a macro in register `@`, or in the one selected with `"`, until the next `Q`,

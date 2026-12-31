@@ -8,8 +8,6 @@ use helix_core::{
 };
 use helix_stdx::rope::RopeSliceExt;
 
-pub(crate) const JUMP_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-
 #[derive(Clone, Copy)]
 pub(crate) enum RepeatableMotion {
     Find(CharacterMotion, char),
@@ -136,11 +134,11 @@ pub(crate) fn jump_words(
     primary: Range,
     first: usize,
     height: usize,
+    limit: usize,
 ) -> Vec<Range> {
     let first_line = text.char_to_line(first);
     let start = text.line_to_char(first_line);
     let end = text.line_to_char(first_line.saturating_add(height).min(text.len_lines()));
-    let limit = JUMP_ALPHABET.len().pow(2);
     let cursor = primary.cursor(text);
     let mut forward = Range::point(cursor);
     let mut backward = forward;

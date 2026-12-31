@@ -84,6 +84,7 @@ impl SyntaxSession {
     pub fn indent_for_newline(
         &self,
         text: RopeSlice,
+        heuristic: &IndentationHeuristic,
         style: &IndentStyle,
         tab_width: usize,
         preceding_line: usize,
@@ -93,7 +94,7 @@ impl SyntaxSession {
         indent::indent_for_newline(
             &LOADER,
             Some(&self.syntax),
-            &IndentationHeuristic::default(),
+            heuristic,
             style,
             tab_width,
             text,

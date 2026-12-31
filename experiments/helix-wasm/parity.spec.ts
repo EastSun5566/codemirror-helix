@@ -837,6 +837,90 @@ const typing: Fixture[] = [
   ),
 ];
 
+const anyCase = "one One\nONE two\none Two\n";
+const commented = "  // one\n\t// two\nlast\n";
+const uneven = "if (a) {\n     b();\n     if (c) {\n  d();\n}\n";
+const smartCase = typed("set search.smart-case false");
+const noWrap = typed("set search.wrap-around false");
+const noComments = typed("set continue-comments false");
+// Each option is set as a user would, before the keys that depend on it.
+const configuring: Fixture[] = [
+  ...[
+    [...smartCase, "/", ..."one", "Enter", "n"],
+    [...smartCase, "/", ..."one", "Enter", "N"],
+    [...smartCase, "/", ..."One", "Enter", "n"],
+    [...smartCase, "%", "s", ..."one", "Enter"],
+    [...smartCase, "%", "S", ..."two", "Enter"],
+    [...smartCase, "%", "Alt-s", "K", ..."one", "Enter"],
+    [...smartCase, "%", "Alt-s", "Alt-K", ..."two", "Enter"],
+    ["/", ..."one", "Enter", ...smartCase, "n"],
+    [...typed("toggle search.smart-case"), "%", "s", ..."one", "Enter"],
+    [...noWrap, "/", ..."Two", "Enter", "n"],
+    [...noWrap, "/", ..."one", "Enter", "5", "n"],
+    [...noWrap, "g", "e", "/", ..."one", "Enter", "d"],
+    [...noWrap, "j", "?", ..."one", "Enter", "N"],
+    [...noWrap, "j", "?", ..."one", "Enter", "5", "N"],
+    [...noWrap, "?", ..."two", "Enter", "d"],
+    [...noWrap, "v", "/", ..."one", "Enter", "9", "n"],
+    [...noWrap, "/", ..."Two", "Enter", ...typed("toggle search.wrap-around"), "n"],
+    [...typed("set search.wrap-around nope"), "g", "e", "/", ..."one", "Enter"],
+    [...typed('set search {"smart-case":false}'), "%", "s", ..."one", "Enter"],
+    [...typed("set search.nope false"), "%", "s", ..."one", "Enter"],
+  ].map((keys): Fixture => ({ text: anyCase, start: [1, 1], keys })),
+  ...[
+    [...typed("set jump-label-alphabet xyz"), "g", "w", "x", "x"],
+    [...typed("set jump-label-alphabet xyz"), "g", "w", "y", "z", "d"],
+    [...typed("set jump-label-alphabet xyz"), "g", "w", "a", "l"],
+    [...typed("set jump-label-alphabet q"), "g", "w", "q", "q", "d"],
+    [...typed("set jump-label-alphabet -1Q"), "g", "w", "1", "Q", "d"],
+    [...typed("set jump-label-alphabet -1Q"), "v", "g", "w", "Q", "1", "d"],
+    [...typed("set jump-label-alphabet aa"), "g", "w", "a", "c", "d"],
+    [...typed('set jump-label-alphabet ""'), "g", "w", '"', '"', "d"],
+    [...typed("toggle jump-label-alphabet ab cd"), "g", "w", "b", "a", "d"],
+  ].map(
+    (keys): Fixture => ({ text: viewportText, start: [3, 7], keys, window: windowed }),
+  ),
+];
+if (process.env.HELIX_WASM_SYNTAX) {
+  configuring.push(
+    ...[
+      ["o", "x", "Escape"],
+      ["O", "x", "Escape"],
+      ["A", "Enter", "x", "Escape"],
+      ["x", "c", "x", "Escape"],
+      ["j", "x", "c", "x", "Escape"],
+      [...typed("toggle continue-comments"), "o", "x", "Escape"],
+    ]
+      .flatMap((keys) => [keys, [...noComments, ...keys], [...noComments, "j", ...keys]])
+      .map(
+        (keys): Fixture => ({
+          text: commented,
+          language: "javascript",
+          start: [1, 4],
+          keys,
+        }),
+      ),
+    ...["simple", "tree-sitter", "hybrid", "nope"].flatMap((heuristic) =>
+      [
+        ["o", "x", "Escape"],
+        ["O", "x", "Escape"],
+        ["A", "Enter", "x", "Escape"],
+        ["j", "o", "x", "Escape"],
+        ["j", "j", "o", "x", "Escape"],
+        ["j", "j", "A", "Enter", "x", "Escape"],
+        ["j", "j", "x", "c", "x", "Escape"],
+      ].map(
+        (keys): Fixture => ({
+          text: uneven,
+          language: "javascript",
+          start: [1, 1],
+          keys: [...typed(`set indent-heuristic ${heuristic}`), ...keys],
+        }),
+      ),
+    ),
+  );
+}
+
 const cases: Fixture[] = [
   ...scrolling,
   ...following,
@@ -845,6 +929,7 @@ const cases: Fixture[] = [
   ...spacing,
   ...jumping,
   ...commanding,
+  ...configuring,
   ...typing,
   ...recording,
   ...fromRegister,

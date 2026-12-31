@@ -14,9 +14,25 @@ set filename [lindex [split $input :] 0]
 expect -ex $filename {} \
     timeout { puts stderr "hx did not open the fixture: $expect_out(buffer)"; exit 1 } \
     eof { puts stderr "hx exited before opening the fixture"; exit 1 }
+# Reads what hx draws until it stops, because hx itself stops while nobody reads it.
+proc wait_until_idle {} {
+    global spawn_id
+    for {set quiet 0} {$quiet < 10} {incr quiet} {
+        after 20
+        expect -timeout 0 -re {.+} { set quiet 0 }
+    }
+}
+
+set typed ""
 foreach key $keys {
     # CSI-u encodes Escape without a timing-dependent Alt prefix.
     send -- [expr {$key eq "\u001b" ? "\u001b\[27u" : $key}]
+    append typed $key
+    # hx applies a changed option once it has no more input, so the next key has to wait.
+    if {[regexp {:(set|toggle) [^\r]*\r$} $typed]} {
+        wait_until_idle
+        set typed ""
+    }
 }
 if {[info exists env(HELIX_PARITY_OUTPUT)]} {
     if {$register eq "\""} {

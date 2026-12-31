@@ -382,6 +382,13 @@ export function createWasmEngine(
         wrapAtTextWidth: options.config?.["editor.soft-wrap.wrap-at-text-width"],
         autoPairs: options.config?.["editor.auto-pairs"],
         smartTab: options.config?.["editor.smart-tab.enable"],
+        continueComments: options.config?.["editor.continue-comments"],
+        indentHeuristic: options.config?.["editor.indent-heuristic"],
+        jumpLabelAlphabet: options.config?.["editor.jump-label-alphabet"],
+        search: {
+          "smart-case": options.config?.["editor.search.smart-case"],
+          "wrap-around": options.config?.["editor.search.wrap-around"],
+        },
       },
     }) as number;
   let id = open(
