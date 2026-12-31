@@ -36,7 +36,7 @@ export type HelixStatusEvent =
   | { type: "error"; message: string };
 
 export interface HelixPromptRequest {
-  kind: "command" | "search" | "selection-search" | "global-search";
+  kind: "command" | "search" | "selection-search" | "global-search" | "shell";
   label: string;
   initialValue: string;
   /** Earlier entries from the newest, which the arrow keys go through. */
@@ -99,6 +99,15 @@ export type HelixHostCommand =
   | "goto_last_modified_file"
   | "goto_next_buffer"
   | "goto_previous_buffer"
+  // [ and ]
+  | "goto_next_diag"
+  | "goto_prev_diag"
+  | "goto_first_diag"
+  | "goto_last_diag"
+  | "goto_next_change"
+  | "goto_prev_change"
+  | "goto_first_change"
+  | "goto_last_change"
   // Space w and Ctrl-w
   | "rotate_view"
   | "hsplit"
@@ -117,7 +126,36 @@ export type HelixHostCommand =
   | "swap_view_up"
   | "swap_view_right"
   | "hsplit_new"
-  | "vsplit_new";
+  | "vsplit_new"
+  // Space G
+  | "dap_launch"
+  | "dap_restart"
+  | "dap_toggle_breakpoint"
+  | "dap_continue"
+  | "dap_pause"
+  | "dap_step_in"
+  | "dap_step_out"
+  | "dap_next"
+  | "dap_variables"
+  | "dap_terminate"
+  | "dap_edit_condition"
+  | "dap_edit_log"
+  | "dap_switch_thread"
+  | "dap_switch_stack_frame"
+  | "dap_enable_exceptions"
+  | "dap_disable_exceptions"
+  // = and Ctrl-x in Insert mode
+  | "format_selections"
+  | "completion";
+
+/**
+ * Runs a shell command for the WASM engine and returns its output, or throws if it fails.
+ * `input` is its standard input, which only `|`, `Alt-|` and `$` have.
+ */
+export type HelixShell = (
+  command: string,
+  input: string | undefined,
+) => string | Promise<string>;
 
 export interface HelixEngineOptions {
   config?: HelixConfig;
@@ -125,6 +163,8 @@ export interface HelixEngineOptions {
   globalInit?: HelixSnapshot;
   commands?: readonly HelixCommandDefinition[];
   externalCommands?: Record<string, HelixExternalCommand>;
+  /** Only the WASM engine has the commands that use it. */
+  shell?: HelixShell;
   onStatus?: (event: HelixStatusEvent) => void;
   onPrompt?: (request: HelixPromptRequest) => void;
 }

@@ -50,8 +50,13 @@ helix(editor, {
     goto_next_buffer: ({ count }) => switchTab(count),
     global_search: (_context, [query]) => searchProject(query),
   },
+  // For `|`, `Alt-|`, `!`, `Alt-!`, `$` and `:pipe`. Throw if the command fails.
+  shell: (command, input) => runOnServer(command, input),
 });
 ```
+
+Commands typed after `:` that Helix does not run itself, such as `:write`, call the function
+with that name: `write: (_context, [path]) => save(path)`.
 
 Preview sessions restore compatible snapshot state and start fresh undo history.
 See the [preview parity notes](./PARITY.md#wasm-preview) for supported behavior.

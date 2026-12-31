@@ -29,6 +29,7 @@ import type {
   HelixConfig,
   HelixMode,
   HelixSelection,
+  HelixShell,
 } from "codemirror-helix-core";
 import {
   changeTheme,
@@ -44,9 +45,16 @@ import {
 } from "./lib.js";
 import { MODE_EFF } from "./commands.js";
 import { ModeType } from "./entities.js";
-import { modeEffect, modeField, registersField, yankEffect } from "./state.js";
+import {
+  modeEffect,
+  modeField,
+  registersField,
+  registersHistoryField,
+  yankEffect,
+} from "./state.js";
 
 export { loadHelix } from "codemirror-helix-core/wasm";
+export type { HelixShell } from "codemirror-helix-core";
 export type { HelixRuntime } from "codemirror-helix-core/wasm";
 export {
   changeTheme,
@@ -65,6 +73,8 @@ export {
 export interface HelixCm6WasmOptions extends Options {
   runtime: HelixRuntime;
   config?: Options["config"] & HelixConfig;
+  /** Runs the commands typed after `|`, `Alt-|`, `!`, `Alt-!` and `$`. */
+  shell?: HelixShell;
 }
 
 const wasmAction = Annotation.define<boolean>();
@@ -145,7 +155,8 @@ function dispatch(
     effects.push(modeEffects[mode]);
   }
   if (registers) {
-    effects.push(yankEffect.of({ reset: { values: { ...registers }, history: {} } }));
+    const history = registers[":"] ? view.state.field(registersHistoryField) : {};
+    effects.push(yankEffect.of({ reset: { values: { ...registers }, history } }));
   }
   if (!changes.length && view.state.selection.eq(selection) && !effects.length) {
     return;
@@ -329,7 +340,8 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               redo: () => this.engine?.handleKey("U") ?? false,
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
-              openCommandPanel: (run, text) => openHelixCommandPanel(view, run, text),
+              openCommandPanel: (run, text, commands) =>
+                openHelixCommandPanel(view, run, text, commands),
               submitCommand: (run, text) => submitHelixCommand(view, run, text),
               showRecording: (register) => showHelixRecording(view, register),
               getExternalCommand(name) {
@@ -366,6 +378,7 @@ export function helix(options: HelixCm6WasmOptions): Extension {
             {
               config: { ...options.config },
               init,
+              shell: options.shell,
               onPrompt: (request) => openHelixPrompt(view, request),
               onStatus(event) {
                 if (event.type !== "mode") {

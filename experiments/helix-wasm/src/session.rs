@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+mod commands;
 
-use helix_core::syntax::config::BlockCommentToken;
+use std::collections::BTreeMap;
+
+pub use commands::COMMANDS;
+use helix_core::syntax::config::{AutoPairConfig, BlockCommentToken};
 use helix_core::{
     Assoc, LineEnding, NATIVE_LINE_ENDING, Operation, Range, Rope, RopeSlice, Selection, SmallVec,
     Tendril, Transaction,
     auto_pairs::{self, AutoPairs},
     chars::char_is_whitespace,
-    command_line::{self, Args, Signature},
     comment,
     doc_formatter::TextFormat,
     graphemes,
@@ -83,6 +85,9 @@ pub struct Init {
     scrolloff: Option<usize>,
     auto_pairs: Option<AutoPairConfig>,
     smart_tab: Option<bool>,
+    text_width: Option<usize>,
+    #[serde(default)]
+    wrap_at_text_width: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,11 +97,50 @@ enum BlockComments {
     Many(Vec<BlockCommentToken>),
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum AutoPairConfig {
-    Enable(bool),
-    Pairs(HashMap<char, char>),
+/// The options of hx that the engine follows, with the names from its `[editor]` section.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct Config {
+    scrolloff: usize,
+    auto_pairs: AutoPairConfig,
+    default_yank_register: char,
+    text_width: usize,
+    smart_tab: SmartTab,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SmartTab {
+    enable: bool,
+}
+
+/// What the pinned Helix languages.toml sets for a bundled language.
+struct LanguageDefaults {
+    indent_style: IndentStyle,
+    tab_width: usize,
+    line_comment: Option<String>,
+    block_comments: Option<Vec<BlockCommentToken>>,
+}
+
+impl LanguageDefaults {
+    fn is_known(language: &str) -> bool {
+        matches!(language, "json" | "javascript" | "typescript" | "tsx")
+    }
+
+    fn new(language: Option<&str>) -> Self {
+        let known = language.is_some_and(Self::is_known);
+        let commented = known && language != Some("json");
+        Self {
+            indent_style: if known {
+                IndentStyle::Spaces(2)
+            } else {
+                IndentStyle::Tabs
+            },
+            tab_width: if known { 2 } else { 4 },
+            line_comment: commented.then(|| "//".into()),
+            block_comments: commented.then(|| vec![BlockCommentToken::default()]),
+        }
+    }
 }
 
 /// A request with the part of the document that the host shows, if it can tell.
@@ -161,16 +205,33 @@ enum Request {
         token: u32,
         text: String,
     },
+    /// The output for each input of a shell command, or nothing if it failed.
+    Shell {
+        token: u32,
+        outputs: Vec<Option<String>>,
+    },
 }
 
 #[derive(Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum Effect {
     ReadClipboard {
         token: u32,
     },
     WriteClipboard {
         text: String,
+    },
+    /// Run a command once for each input, which it reads if there is any.
+    Shell {
+        token: u32,
+        command: String,
+        inputs: Vec<Option<String>>,
+        /// Whether to go on after a command that failed.
+        keep_going: bool,
     },
     Prompt {
         kind: PromptKind,
@@ -221,6 +282,9 @@ struct Action {
     scroll: Option<Scroll>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    /// Like the message, but about a command that failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 impl Action {
@@ -230,6 +294,7 @@ impl Action {
         self.effect = next.effect.or(self.effect.take());
         self.scroll = next.scroll.or(self.scroll.take());
         self.message = next.message.or(self.message.take());
+        self.error = next.error.or(self.error.take());
     }
 }
 
@@ -243,6 +308,25 @@ enum PromptKind {
     KeepSelections,
     RemoveSelections,
     GlobalSearch,
+    Pipe,
+    PipeTo,
+    InsertOutput,
+    AppendOutput,
+    KeepPipe,
+}
+
+impl PromptKind {
+    /// Whether the prompt only acts when it is submitted.
+    fn is_deferred(self) -> bool {
+        matches!(self, Self::GlobalSearch) || self.is_shell()
+    }
+
+    fn is_shell(self) -> bool {
+        matches!(
+            self,
+            Self::Pipe | Self::PipeTo | Self::InsertOutput | Self::AppendOutput | Self::KeepPipe
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -261,7 +345,6 @@ pub struct Viewport {
     columns: u16,
     tab_width: u16,
     wrap: bool,
-    wrap_at_text_width: bool,
 }
 
 #[derive(Deserialize)]
@@ -332,6 +415,9 @@ enum PendingKey {
     View {
         sticky: bool,
     },
+    /// The debug menu, which stays open like `Z`.
+    Debug,
+    DebugSwitch,
     Find(CharacterMotion),
     Replace,
     Jump {
@@ -372,11 +458,14 @@ struct Recording {
     keys: Vec<String>,
 }
 
-struct PendingClipboard {
-    register: String,
-    token: u32,
-    count: usize,
-    edit: ClipboardEdit,
+/// What to do with a reply of the host.
+enum PendingReply {
+    Clipboard {
+        register: String,
+        count: usize,
+        edit: ClipboardEdit,
+    },
+    Shell(PromptKind),
 }
 
 pub struct Session {
@@ -388,14 +477,14 @@ pub struct Session {
     /// `Ctrl-r` in Insert mode takes the next key as a register, in any mode.
     awaiting_insertion: bool,
     register: Option<String>,
-    default_register: String,
     registers: Registers,
     history: History,
     jumps: JumpList,
     pending_history: Option<(State, Transaction)>,
     appending: bool,
-    next_clipboard: u32,
-    pending_clipboard: Option<PendingClipboard>,
+    last_token: u32,
+    /// The reply that the host still owes, until the user goes on without it.
+    pending_reply: Option<(u32, PendingReply)>,
     pending_prompt: Option<PendingPrompt>,
     /// The selection from before `:goto` started to preview a line.
     goto_origin: Option<Selection>,
@@ -405,19 +494,21 @@ pub struct Session {
     pending_key: Option<PendingKey>,
     last_motion: Option<RepeatableMotion>,
     last_search_register: String,
+    language: Option<String>,
     line_comment: Option<String>,
     block_comments: Option<Vec<BlockCommentToken>>,
     indent_style: IndentStyle,
     tab_width: usize,
     line_ending: LineEnding,
-    scrolloff: usize,
+    config: Config,
+    /// The text width where the host wraps lines, which a command cannot change.
+    wrap_width: Option<usize>,
     /// The top row last requested from the host, which may be unable to scroll that
     /// far past the end of the document.
     requested_top: Option<usize>,
     frame: Option<Frame>,
     format: TextFormat,
     auto_pairs: Option<AutoPairs>,
-    smart_tab: bool,
     last_insert: LastInsert,
     /// All changes made so far by the `.` in progress, which is one step to undo.
     replay: Option<Transaction>,
@@ -429,13 +520,19 @@ impl Session {
     pub fn new(init: Init) -> Result<Self, &'static str> {
         let doc = Rope::from_str(&init.text);
         let selection = decode_selection(&doc, init.selection)?;
-        // The bundled languages use two spaces in the pinned Helix languages.toml.
-        let (default_indent, tab_width) = match init.language.as_deref() {
-            Some("json" | "javascript" | "typescript" | "tsx") => (IndentStyle::Spaces(2), 2),
-            _ => (IndentStyle::Tabs, 4),
+        let defaults = LanguageDefaults::new(init.language.as_deref());
+        let config = Config {
+            scrolloff: init.scrolloff.unwrap_or(5),
+            auto_pairs: init.auto_pairs.unwrap_or_default(),
+            default_yank_register: init
+                .default_register
+                .and_then(|register| register.chars().next())
+                .unwrap_or('"'),
+            text_width: init.text_width.unwrap_or(80),
+            smart_tab: SmartTab {
+                enable: init.smart_tab.unwrap_or(true),
+            },
         };
-        let indent_style = auto_detect_indent_style(&doc).unwrap_or(default_indent);
-        let line_ending = auto_detect_line_ending(&doc).unwrap_or(NATIVE_LINE_ENDING);
         #[cfg(target_os = "wasi")]
         let syntax = crate::syntax::SyntaxSession::new(init.language.as_deref(), &doc);
         let mut session = Self {
@@ -446,14 +543,13 @@ impl Session {
             awaiting_register: false,
             awaiting_insertion: false,
             register: None,
-            default_register: init.default_register.unwrap_or_else(|| "\"".into()),
             registers: init.registers,
             history: History::default(),
             jumps: JumpList::default(),
             pending_history: None,
             appending: false,
-            next_clipboard: 0,
-            pending_clipboard: None,
+            last_token: 0,
+            pending_reply: None,
             pending_prompt: None,
             goto_origin: None,
             recording: None,
@@ -461,35 +557,22 @@ impl Session {
             pending_key: None,
             last_motion: None,
             last_search_register: "/".into(),
-            line_comment: init
-                .line_comment
-                .or_else(|| match init.language.as_deref() {
-                    Some("javascript" | "typescript" | "tsx") => Some("//".into()),
-                    _ => None,
-                }),
+            line_comment: init.line_comment.or(defaults.line_comment),
             block_comments: match init.block_comments {
                 Some(BlockComments::One(token)) => Some(vec![token]),
                 Some(BlockComments::Many(tokens)) => Some(tokens),
-                None => match init.language.as_deref() {
-                    Some("javascript" | "typescript" | "tsx") => {
-                        Some(vec![BlockCommentToken::default()])
-                    }
-                    _ => None,
-                },
+                None => defaults.block_comments,
             },
-            indent_style,
-            tab_width,
-            line_ending,
-            scrolloff: init.scrolloff.unwrap_or(5),
+            language: init.language,
+            indent_style: IndentStyle::Tabs,
+            tab_width: defaults.tab_width,
+            line_ending: NATIVE_LINE_ENDING,
+            auto_pairs: (&config.auto_pairs).into(),
+            wrap_width: init.wrap_at_text_width.then_some(config.text_width),
+            config,
             requested_top: None,
             frame: None,
             format: TextFormat::default(),
-            auto_pairs: match init.auto_pairs {
-                Some(AutoPairConfig::Enable(false)) => None,
-                Some(AutoPairConfig::Pairs(pairs)) => Some(AutoPairs::new(pairs.iter())),
-                _ => Some(AutoPairs::default()),
-            },
-            smart_tab: init.smart_tab.unwrap_or(true),
             last_insert: LastInsert {
                 command: "Escape".into(),
                 events: Vec::new(),
@@ -498,12 +581,30 @@ impl Session {
             #[cfg(target_os = "wasi")]
             syntax,
         };
+        session.detect_format(defaults.indent_style);
         session.normalize();
         Ok(session)
     }
 
+    // Adapted from helix-view's detect_indent_and_line_ending (MPL-2.0).
+    fn detect_format(&mut self, default_indent: IndentStyle) {
+        self.indent_style = auto_detect_indent_style(&self.doc).unwrap_or(default_indent);
+        if let Some(line_ending) = auto_detect_line_ending(&self.doc) {
+            self.line_ending = line_ending;
+        }
+    }
+
+    fn configure(&mut self, config: Config) {
+        self.auto_pairs = (&config.auto_pairs).into();
+        self.config = config;
+    }
+
+    fn default_register(&self) -> String {
+        self.config.default_yank_register.into()
+    }
+
     pub fn receive(&mut self, input: Input) -> Result<Value, &'static str> {
-        self.format = text_format(input.viewport);
+        self.format = text_format(input.viewport, self.wrap_width);
         self.frame = input.window.and_then(|window| self.open_frame(window));
         let replayed = input.replayed;
         let recorded = !replayed && !input.unrecorded;
@@ -517,7 +618,7 @@ impl Session {
                 Action::default()
             }
             Request::Reset => {
-                self.pending_clipboard = None;
+                self.pending_reply = None;
                 self.count = None;
                 self.register = None;
                 self.awaiting_register = false;
@@ -535,7 +636,7 @@ impl Session {
             }
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
-                self.pending_clipboard = None;
+                self.pending_reply = None;
                 self.cancel_offset_preview();
                 self.awaiting_insertion = false;
                 self.selection = selection;
@@ -561,7 +662,7 @@ impl Session {
                     });
                 }
                 let selection = decode_selection(&next, selection)?;
-                self.pending_clipboard = None;
+                self.pending_reply = None;
                 self.cancel_offset_preview();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
@@ -608,29 +709,35 @@ impl Session {
                 }
             }
             Request::Clipboard { token, text } => {
-                let pending = self
-                    .pending_clipboard
-                    .take_if(|pending| pending.token == token)
-                    .ok_or("Clipboard edit discarded because the editor changed")?;
+                let Some(PendingReply::Clipboard {
+                    register,
+                    count,
+                    edit,
+                }) = self.take_reply(token)
+                else {
+                    return Err("Clipboard edit discarded because the editor changed");
+                };
                 // As in hx, a clipboard that still holds the last yank keeps its selections.
                 let values = self
                     .registers
-                    .get(&pending.register)
+                    .get(&register)
                     .filter(|saved| {
                         let saved = saved.join("\n");
                         saved.replace("\r\n", "\n") == text.replace("\r\n", "\n")
                     })
                     .cloned()
                     .unwrap_or_else(|| vec![text]);
-                match pending.edit {
-                    ClipboardEdit::Paste { at, mode } => {
-                        self.paste(&values, at, pending.count, mode)
-                    }
-                    ClipboardEdit::Replace => self.replace_from_register(&values, pending.count),
-                    ClipboardEdit::Replay => {
-                        self.replay_macro(pending.register, &values, pending.count)
-                    }
+                match edit {
+                    ClipboardEdit::Paste { at, mode } => self.paste(&values, at, count, mode),
+                    ClipboardEdit::Replace => self.replace_from_register(&values, count),
+                    ClipboardEdit::Replay => self.replay_macro(register, &values, count),
                 }
+            }
+            Request::Shell { token, outputs } => {
+                let Some(PendingReply::Shell(kind)) = self.take_reply(token) else {
+                    return Err("Shell output discarded because the editor changed");
+                };
+                self.use_shell_output(kind, outputs)?
             }
         };
         self.close_frame(&mut action);
@@ -642,7 +749,9 @@ impl Session {
             "awaitingKey": match self.pending_key {
                 Some(PendingKey::Goto) => Some("goto"),
                 Some(PendingKey::View { .. }) => Some("view"),
-                Some(PendingKey::Space) => Some("space"),
+                Some(PendingKey::Space | PendingKey::Debug | PendingKey::DebugSwitch) => {
+                    Some("space")
+                }
                 Some(PendingKey::Window | PendingKey::NewSplit) => Some("window"),
                 Some(PendingKey::Jump { .. }) => Some("jump"),
                 Some(_) => Some("target"),
@@ -1196,7 +1305,7 @@ impl Session {
             let prefix = text.slice(start..range.cursor(text));
             prefix.chars().all(char::is_whitespace)
         });
-        if smart && self.smart_tab && !indenting {
+        if smart && self.config.smart_tab.enable && !indenting {
             #[cfg(target_os = "wasi")]
             if self.syntax.is_some()
                 && let Some(motion) = SyntaxSelectionMotion::from_key("Alt-e", false)
@@ -1251,6 +1360,12 @@ impl Session {
                     "PageUp" | "PageDown" => self.view_key(key, 1, &mut action),
                     "Ctrl-s" => self.commit_history(),
                     "Ctrl-r" => self.awaiting_insertion = true,
+                    "Ctrl-x" => {
+                        // As in hx, `.` does not ask for completions again.
+                        if self.replay.is_none() {
+                            action.effect = Some(host_command("completion", None));
+                        }
+                    }
                     _ => {
                         let mut chars = key.chars();
                         let typed = chars.next().filter(|_| chars.next().is_none());
@@ -1491,7 +1606,7 @@ impl Session {
             return Action::default();
         }
         if self.mode != Mode::Insert || key == "Escape" {
-            self.pending_clipboard = None;
+            self.pending_reply = None;
         }
         let mut action = Action {
             handled: true,
@@ -1504,12 +1619,19 @@ impl Session {
             return action;
         }
         if key == "Escape" {
-            // Leaving the sticky view keys also runs the usual Escape.
-            if matches!(self.pending_key, Some(PendingKey::View { sticky: true })) {
+            // Leaving sticky keys also runs the usual Escape.
+            if matches!(
+                self.pending_key,
+                Some(PendingKey::View { sticky: true } | PendingKey::Debug)
+            ) {
                 self.pending_key = None;
             }
             if self.pending_key.is_some() {
-                self.cancel_pending_key();
+                if matches!(self.pending_key, Some(PendingKey::DebugSwitch)) {
+                    self.pending_key = Some(PendingKey::Debug);
+                } else {
+                    self.cancel_pending_key();
+                }
                 self.count = None;
                 self.register = None;
                 return action;
@@ -1544,6 +1666,8 @@ impl Session {
                         | PendingKey::Window
                         | PendingKey::NewSplit
                         | PendingKey::View { .. }
+                        | PendingKey::Debug
+                        | PendingKey::DebugSwitch
                         | PendingKey::Match(MatchPrefix::Start)
                 )
             )
@@ -1555,7 +1679,30 @@ impl Session {
             match pending {
                 PendingKey::Bracket(direction) => {
                     let count = self.count.take().unwrap_or(1);
+                    let forward = direction == Direction::Forward;
                     match key {
+                        "d" | "g" => {
+                            let motion = RepeatableMotion::Host {
+                                name: match (key, forward) {
+                                    ("d", true) => "goto_next_diag",
+                                    ("d", false) => "goto_prev_diag",
+                                    (_, true) => "goto_next_change",
+                                    (_, false) => "goto_prev_change",
+                                },
+                                // hx ignores the count for diagnostics.
+                                count: if key == "d" { 1 } else { count },
+                            };
+                            self.apply_motion(motion, 1, &mut action);
+                        }
+                        "D" | "G" => {
+                            let name = match (key, forward) {
+                                ("D", true) => "goto_last_diag",
+                                ("D", false) => "goto_first_diag",
+                                (_, true) => "goto_last_change",
+                                (_, false) => "goto_first_change",
+                            };
+                            action.effect = Some(host_command(name, None));
+                        }
                         "p" => self.apply_motion(
                             RepeatableMotion::Paragraph { direction, count },
                             1,
@@ -1618,6 +1765,18 @@ impl Session {
                         self.pending_key = Some(PendingKey::View { sticky });
                     }
                 }
+                PendingKey::Debug | PendingKey::DebugSwitch => {
+                    let count = self.count.take();
+                    self.register = None;
+                    let switching = matches!(pending, PendingKey::DebugSwitch);
+                    self.pending_key = Some(if !switching && key == "s" {
+                        PendingKey::DebugSwitch
+                    } else {
+                        PendingKey::Debug
+                    });
+                    action.effect =
+                        debug_command(key, switching).map(|name| host_command(name, count));
+                }
                 PendingKey::Find(motion) => self.finish_find(motion, key_value, &mut action),
                 PendingKey::Replace => action.changes = self.replace_character(key_value),
                 PendingKey::Jump { words, first } => self.jump_key(key, words, first),
@@ -1642,7 +1801,7 @@ impl Session {
         let explicit_register = self.register.take();
         let register = explicit_register
             .clone()
-            .unwrap_or_else(|| self.default_register.clone());
+            .unwrap_or_else(|| self.default_register());
         let motion: Option<fn(RopeSlice, Range, usize) -> Range> = match key {
             "w" => Some(movement::move_next_word_start),
             "b" => Some(movement::move_prev_word_start),
@@ -1901,6 +2060,32 @@ impl Session {
                 });
                 action.effect = Some(Effect::Prompt { kind, history });
             }
+            "|" | "Alt-|" | "!" | "Alt-!" | "$" => {
+                let kind = match key {
+                    "|" => PromptKind::Pipe,
+                    "Alt-|" => PromptKind::PipeTo,
+                    "!" => PromptKind::InsertOutput,
+                    "Alt-!" => PromptKind::AppendOutput,
+                    _ => PromptKind::KeepPipe,
+                };
+                let register = "|".to_owned();
+                let history = self.read_register(&register);
+                self.pending_prompt = Some(PendingPrompt {
+                    kind,
+                    selection: self.selection.clone(),
+                    top: None,
+                    register,
+                });
+                action.effect = Some(Effect::Prompt { kind, history });
+            }
+            "=" => {
+                if self.selection.len() == 1 {
+                    action.effect = Some(host_command("format_selections", None));
+                } else {
+                    let message = "format_selections only supports a single selection for now";
+                    action.message = Some(message.into());
+                }
+            }
             "n" | "N" => {
                 let search_register = explicit_register
                     .as_ref()
@@ -1966,7 +2151,18 @@ impl Session {
                 };
                 return self.paste_yanked(register, at, count);
             }
-            "u" | "U" | "Alt-u" | "Alt-U" => self.travel_history(key, count, &mut action),
+            "u" => self.travel_history(true, count, &mut action, |history| {
+                history.undo().cloned().into_iter().collect()
+            }),
+            "U" => self.travel_history(false, count, &mut action, |history| {
+                history.redo().cloned().into_iter().collect()
+            }),
+            "Alt-u" => self.travel_history(true, count, &mut action, |history| {
+                history.earlier(UndoKind::Steps(1))
+            }),
+            "Alt-U" => self.travel_history(false, count, &mut action, |history| {
+                history.later(UndoKind::Steps(1))
+            }),
             _ => return Action::default(),
         }
         self.normalize();
@@ -1975,17 +2171,17 @@ impl Session {
 
     // u and U follow the current undo branch; Alt-u and Alt-U visit every revision
     // in the order it was made.
-    fn travel_history(&mut self, key: &str, count: usize, action: &mut Action) {
-        let backward = matches!(key, "u" | "Alt-u");
+    fn travel_history(
+        &mut self,
+        backward: bool,
+        count: usize,
+        action: &mut Action,
+        step: impl Fn(&mut History) -> Vec<Transaction>,
+    ) {
         let before = self.doc.clone();
         let mut batch: Option<Transaction> = None;
         for _ in 0..count {
-            let transactions: Vec<_> = match key {
-                "u" => self.history.undo().cloned().into_iter().collect(),
-                "U" => self.history.redo().cloned().into_iter().collect(),
-                "Alt-u" => self.history.earlier(UndoKind::Steps(1)),
-                _ => self.history.later(UndoKind::Steps(1)),
-            };
+            let transactions = step(&mut self.history);
             if transactions.is_empty() {
                 action.message = Some(
                     if backward {
@@ -2148,7 +2344,7 @@ impl Session {
             text: self.doc.slice(..),
             format: &self.format,
             height: height.max(1),
-            scrolloff: self.scrolloff,
+            scrolloff: self.config.scrolloff,
         }
     }
 
@@ -2217,7 +2413,8 @@ impl Session {
         }
         if let Some(shown) = frame.left.filter(|_| !self.format.soft_wrap) {
             let width = usize::from(self.format.viewport_width);
-            let left = keep_column_visible(shown, self.cursor_column(), width, self.scrolloff);
+            let left =
+                keep_column_visible(shown, self.cursor_column(), width, self.config.scrolloff);
             if left != shown {
                 scroll.left = Some(left);
             }
@@ -2359,7 +2556,10 @@ impl Session {
             action.effect = Some(Effect::JumpLabels { labels });
             return;
         }
-        let margin = self.scrolloff.min(window.height.saturating_sub(1) / 2);
+        let margin = self
+            .config
+            .scrolloff
+            .min(window.height.saturating_sub(1) / 2);
         let inset = margin.saturating_add(count - 1);
         let row = match key {
             "t" => inset,
@@ -2423,6 +2623,10 @@ impl Session {
 
     fn apply_motion(&mut self, motion: RepeatableMotion, repeats: usize, action: &mut Action) {
         self.last_motion = Some(motion);
+        if let RepeatableMotion::Host { name, count } = motion {
+            action.effect = Some(host_command(name, Some(count.saturating_mul(repeats))));
+            return;
+        }
         let text = self.doc.slice(..);
         let extend = self.mode == Mode::Select;
         for _ in 0..repeats {
@@ -2931,8 +3135,7 @@ impl Session {
         let Some(prompt) = self.pending_prompt.take() else {
             return action;
         };
-        if matches!(prompt.kind, PromptKind::GlobalSearch) && !matches!(phase, PromptPhase::Submit)
-        {
+        if prompt.kind.is_deferred() && !matches!(phase, PromptPhase::Submit) {
             if matches!(phase, PromptPhase::Update) {
                 self.pending_prompt = Some(prompt);
             }
@@ -2948,14 +3151,18 @@ impl Session {
         } else {
             query
         };
-        if matches!(prompt.kind, PromptKind::GlobalSearch) {
+        if prompt.kind.is_deferred() {
             if !query.is_empty() {
-                self.push_register(&prompt.register, query.clone());
+                self.record_entry(&prompt.register, &query);
                 action.registers_changed = true;
-                action.effect = Some(Effect::Command {
-                    name: "global_search",
-                    count: 1,
-                    args: vec![query],
+                action.effect = Some(if prompt.kind.is_shell() {
+                    self.run_shell(prompt.kind, query)
+                } else {
+                    Effect::Command {
+                        name: "global_search",
+                        count: 1,
+                        args: vec![query],
+                    }
                 });
             }
             return action;
@@ -3014,18 +3221,10 @@ impl Session {
                             action.message = Some("no selections remaining".into());
                         }
                     }
-                    PromptKind::GlobalSearch => {}
+                    _ => unreachable!("deferred prompts have no preview"),
                 }
                 if matches!(phase, PromptPhase::Submit) {
-                    // hx does not store a repeated entry twice in a row.
-                    if self
-                        .registers
-                        .get(&prompt.register)
-                        .and_then(|values| values.first())
-                        != Some(&query)
-                    {
-                        self.push_register(&prompt.register, query);
-                    }
+                    self.record_entry(&prompt.register, &query);
                     action.registers_changed = true;
                 }
             } else if matches!(phase, PromptPhase::Submit) {
@@ -3037,72 +3236,6 @@ impl Session {
         }
         self.normalize();
         action
-    }
-
-    // Adapted from helix-term's execute_command_line and goto_line_number (MPL-2.0).
-    /// Runs `:goto 5`, `:g 5` or `:5`, and previews it while the user types. The host
-    /// looks up any other command.
-    fn command_line(&mut self, phase: PromptPhase, line: &str) -> Action {
-        let (command, rest, _) = command_line::split(line);
-        let args = if command.parse::<u64>().is_ok() && rest.trim().is_empty() {
-            command
-        } else if matches!(command, "goto" | "g") {
-            rest
-        } else {
-            return Action::default();
-        };
-        let submitted = matches!(phase, PromptPhase::Submit);
-        let result = if matches!(phase, PromptPhase::Cancel) {
-            self.cancel_goto();
-            Ok(())
-        } else {
-            self.preview_goto(args, submitted)
-        };
-        let mut action = Action {
-            handled: true,
-            ..Action::default()
-        };
-        if submitted {
-            match result {
-                Ok(()) => {
-                    if let Some(origin) = self.goto_origin.take() {
-                        self.jumps.push(origin);
-                    }
-                }
-                Err(message) => action.message = Some(format!("'goto': {message}")),
-            }
-        }
-        action
-    }
-
-    fn preview_goto(&mut self, args: &str, submitted: bool) -> Result<(), String> {
-        let signature = Signature {
-            positionals: (1, Some(1)),
-            ..Signature::DEFAULT
-        };
-        let args = Args::parse(args, signature, submitted, |token| Ok(token.content))
-            .map_err(|error| error.to_string())?;
-        let Some(line) = args.first() else {
-            self.cancel_goto();
-            return Ok(());
-        };
-        self.goto_origin
-            .get_or_insert_with(|| self.selection.clone());
-        let line = line.parse::<u64>().map_err(|error| error.to_string())?;
-        // hx accepts line 0 but does not move to it.
-        if let Some(line) = line.checked_sub(1) {
-            let line = usize::try_from(line).unwrap_or(usize::MAX);
-            self.goto_line(line, self.mode == Mode::Select);
-            self.normalize();
-        }
-        Ok(())
-    }
-
-    fn cancel_goto(&mut self) {
-        if let Some(origin) = self.goto_origin.take() {
-            self.selection = origin;
-            self.normalize();
-        }
     }
 
     // Adapted from helix-term::commands::search_impl (MPL-2.0).
@@ -3150,6 +3283,106 @@ impl Session {
             .entry(register.into())
             .or_default()
             .insert(0, value);
+    }
+
+    /// Adds to the history of a prompt, which does not store an entry twice in a row.
+    fn record_entry(&mut self, register: &str, entry: &str) {
+        let last = self.registers.get(register).and_then(|saved| saved.first());
+        if last.is_none_or(|last| last != entry) {
+            self.push_register(register, entry.into());
+        }
+    }
+
+    fn run_shell(&mut self, kind: PromptKind, command: String) -> Effect {
+        let inputs = match kind {
+            // Every selection gets the same output.
+            PromptKind::InsertOutput | PromptKind::AppendOutput => vec![None],
+            _ => self
+                .selection
+                .fragments(self.doc.slice(..))
+                .map(|text| Some(text.into_owned()))
+                .collect(),
+        };
+        Effect::Shell {
+            token: self.expect_reply(PendingReply::Shell(kind)),
+            command,
+            inputs,
+            keep_going: matches!(kind, PromptKind::KeepPipe),
+        }
+    }
+
+    // Adapted from helix-term::commands::{shell, shell_keep_pipe} (MPL-2.0).
+    fn use_shell_output(
+        &mut self,
+        kind: PromptKind,
+        outputs: Vec<Option<String>>,
+    ) -> Result<Action, &'static str> {
+        let mut action = Action {
+            handled: true,
+            ..Action::default()
+        };
+        let shared = matches!(kind, PromptKind::InsertOutput | PromptKind::AppendOutput);
+        if outputs.len() != if shared { 1 } else { self.selection.len() } {
+            return Err("Unexpected number of shell outputs");
+        }
+        let primary = self.selection.primary_index();
+        if matches!(kind, PromptKind::KeepPipe) {
+            let succeeded = |index: &usize| outputs[*index].is_some();
+            let kept: Vec<_> = (0..outputs.len()).filter(succeeded).collect();
+            if kept.is_empty() {
+                action.message = Some("No selections remaining".into());
+                return Ok(action);
+            }
+            let index = kept.iter().position(|index| *index >= primary);
+            let ranges = kept.iter().map(|&index| self.selection.ranges()[index]);
+            self.selection =
+                Selection::new(ranges.collect(), index.unwrap_or_else(|| kept.len() - 1));
+            return Ok(action);
+        }
+        let outputs: Vec<_> = outputs
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or("Shell command failed")?;
+        if matches!(kind, PromptKind::PipeTo) {
+            return Ok(action);
+        }
+        let text = self.doc.slice(..);
+        let mut outputs = outputs
+            .iter()
+            .zip(&self.selection)
+            .map(|(output, range): (&String, _)| {
+                // Only a selection that ends its line keeps the last line ending.
+                if range.slice(text).ends_with("\n") {
+                    output
+                } else {
+                    output
+                        .strip_suffix("\r\n")
+                        .or_else(|| output.strip_suffix('\n'))
+                        .unwrap_or(output)
+                }
+            })
+            .cycle();
+        let mut changes = Vec::with_capacity(self.selection.len());
+        let mut ranges = SmallVec::with_capacity(self.selection.len());
+        let (mut added, mut removed) = (0, 0);
+        for range in &self.selection {
+            let output = outputs.next().unwrap_or_default();
+            let (from, to) = match kind {
+                PromptKind::InsertOutput => (range.from(), range.from()),
+                PromptKind::AppendOutput => (range.to(), range.to()),
+                _ => (range.from(), range.to()),
+            };
+            let start = from + added - removed;
+            let len = output.chars().count();
+            ranges.push(Range::new(start, start + len).with_direction(range.direction()));
+            changes.push((from, to, Some(output.into())));
+            added += len;
+            removed += to - from;
+        }
+        let transaction = Transaction::change(&self.doc, changes.into_iter())
+            .with_selection(Selection::new(ranges, primary));
+        action.changes = self.edit(transaction);
+        Ok(action)
     }
 
     fn yank(&mut self, register: String) -> Option<Effect> {
@@ -3265,6 +3498,10 @@ impl Session {
                 self.count = count_prefix;
                 self.pending_key = Some(PendingKey::Window);
             }
+            "G" => {
+                self.count = count_prefix;
+                self.pending_key = Some(PendingKey::Debug);
+            }
             _ => {
                 action.effect =
                     space_host_command(key).map(|name| host_command(name, count_prefix));
@@ -3317,11 +3554,8 @@ impl Session {
     }
 
     fn read_clipboard(&mut self, register: String, edit: ClipboardEdit, count: usize) -> Action {
-        self.next_clipboard = self.next_clipboard.wrapping_add(1);
-        let token = self.next_clipboard;
-        self.pending_clipboard = Some(PendingClipboard {
+        let token = self.expect_reply(PendingReply::Clipboard {
             register,
-            token,
             count,
             edit,
         });
@@ -3330,6 +3564,19 @@ impl Session {
             effect: Some(Effect::ReadClipboard { token }),
             ..Action::default()
         }
+    }
+
+    fn expect_reply(&mut self, reply: PendingReply) -> u32 {
+        self.last_token = self.last_token.wrapping_add(1);
+        self.pending_reply = Some((self.last_token, reply));
+        self.last_token
+    }
+
+    fn take_reply(&mut self, token: u32) -> Option<PendingReply> {
+        let reply = self
+            .pending_reply
+            .take_if(|(expected, _)| *expected == token);
+        reply.map(|(_, reply)| reply)
     }
 
     // Adapted from helix-term::commands::paste_bracketed_value (MPL-2.0).
@@ -3549,6 +3796,28 @@ fn new_split_command(key: &str) -> Option<&'static str> {
     }
 }
 
+fn debug_command(key: &str, switching: bool) -> Option<&'static str> {
+    Some(match (key, switching) {
+        ("t", true) => "dap_switch_thread",
+        ("f", true) => "dap_switch_stack_frame",
+        ("l", false) => "dap_launch",
+        ("r", false) => "dap_restart",
+        ("b", false) => "dap_toggle_breakpoint",
+        ("c", false) => "dap_continue",
+        ("h", false) => "dap_pause",
+        ("i", false) => "dap_step_in",
+        ("o", false) => "dap_step_out",
+        ("n", false) => "dap_next",
+        ("v", false) => "dap_variables",
+        ("t", false) => "dap_terminate",
+        ("Ctrl-c", false) => "dap_edit_condition",
+        ("Ctrl-l", false) => "dap_edit_log",
+        ("e", false) => "dap_enable_exceptions",
+        ("E", false) => "dap_disable_exceptions",
+        _ => return None,
+    })
+}
+
 fn is_view_key(key: &str) -> bool {
     matches!(
         key,
@@ -3617,17 +3886,20 @@ fn keep_column_visible(left: usize, column: usize, width: usize, scrolloff: usiz
     }
 }
 
-fn text_format(viewport: Option<Viewport>) -> TextFormat {
+fn text_format(viewport: Option<Viewport>, wrap_width: Option<usize>) -> TextFormat {
     let mut format = TextFormat::default();
     if let Some(viewport) = viewport {
-        let columns = viewport.columns.max(4);
+        let capped = wrap_width
+            .and_then(|width| u16::try_from(width).ok())
+            .filter(|&width| viewport.wrap && width < viewport.columns);
+        let columns = capped.unwrap_or(viewport.columns).max(4);
         format.soft_wrap = viewport.wrap && columns > 10;
         format.viewport_width = columns;
         format.tab_width = viewport.tab_width.max(1);
         format.max_wrap = 20.min(columns / 4);
         format.max_indent_retain = 40.min(columns * 2 / 5);
         format.wrap_indicator = "↪ ".into();
-        format.soft_wrap_at_text_width = viewport.wrap_at_text_width;
+        format.soft_wrap_at_text_width = capped.is_some();
     }
     format
 }

@@ -5,7 +5,7 @@ use helix_core::{
     indent::{self, IndentStyle},
     movement::{Direction, goto_treesitter_object, move_parent_node_end},
     object,
-    syntax::{Loader, config::IndentationHeuristic},
+    syntax::{Loader, config::IndentationHeuristic, pretty_print_tree},
     textobject::{self, TextObject},
 };
 
@@ -65,6 +65,20 @@ impl SyntaxSession {
 
     pub fn tree(&self) -> &Syntax {
         &self.syntax
+    }
+
+    pub fn scopes(&self, text: RopeSlice, pos: usize) -> String {
+        format!("{:?}", indent::get_scopes(Some(&self.syntax), text, pos))
+    }
+
+    pub fn subtree(&self, text: RopeSlice, range: Range) -> Option<String> {
+        let byte = |pos| text.char_to_byte(pos) as u32;
+        let node = self
+            .syntax
+            .descendant_for_byte_range(byte(range.from()), byte(range.to()))?;
+        let mut tree = String::new();
+        pretty_print_tree(&mut tree, node).ok()?;
+        Some(tree)
     }
 
     pub fn indent_for_newline(

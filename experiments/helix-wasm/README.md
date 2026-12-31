@@ -36,6 +36,23 @@ the saved ones. It covers one editor and keeps 30 entries.
 `:5`, `:g 5` and `:goto 5` go to a line, and preview it while you type. `Escape` returns to
 the previous selection, and `Ctrl-o` does so after `Enter`. `Enter` alone repeats the last
 command, and `ArrowUp` goes back through the history of any prompt.
+These commands run as in hx, with its aliases, flags, quotes and variables such as
+`%{cursor_line}`, but without `%sh{…}`:
+
+- text: `:sort`, `:reflow`, `:earlier`, `:later`, `:pipe`, `:pipe-to`, `:insert-output`,
+  `:append-output`
+- registers: `:yank-join`, `:clear-register`, `:clipboard-yank`, `:clipboard-paste-after`
+  and the other clipboard commands
+- information: `:character-info`, `:tree-sitter-scopes`, `:tree-sitter-subtree`, `:echo`
+- settings: `:indent-style`, `:set-language`, `:set-option`, `:toggle-option`,
+  `:get-option`
+
+`:set-language` accepts the languages listed below and `text`. It changes what Helix does,
+not the highlighting of CodeMirror. The options are `scrolloff`, `auto-pairs`, `text-width`,
+`default-yank-register` and `smart-tab.enable`, and change for one editor only. The text
+width where lines wrap stays as configured. Other commands, such as `:write`, call the
+external command with that name. `:line-ending` is one of them, because CodeMirror does not
+keep line endings in its text.
 `Q` records a macro in register `@`, or in the one selected with `"`, until the next `Q`,
 and `q` replays it. As in hx, the register holds the keys as text, such as `wd` or
 `ihi<esc>`, so `"@p` pastes them and yanked text can be replayed. Keys typed in prompts and
@@ -44,11 +61,15 @@ macro is being recorded.
 In Insert mode, `Ctrl-r` and a register insert its text, as one step to undo. As in hx, `.`
 does not repeat the register but takes the next key as one.
 `Space` opens the hx menu: `y`, `Y`, `p`, `P` and `R` use the system clipboard, and `c`,
-`C` and `Alt-c` toggle comments. Commands on files, windows or a language server, such as
-`Space f`, `gd`, `gn` or `Ctrl-w v`, call the
+`C` and `Alt-c` toggle comments. Commands on files, windows, a language server, a diff or a
+debugger, such as `Space f`, `gd`, `]d`, `]g`, `=`, `Ctrl-w v` or `Space G`, call the
 [external command](../../packages/codemirror-helix-core/src/types.ts) with the same name
 as in hx (`file_picker`, `goto_definition`, `goto_next_buffer`, `vsplit`). Without one
-they show an error. The experimental debug menu (`Space G`) is not included.
+they show an error. In Insert mode, `Ctrl-x` calls `completion`.
+`|`, `Alt-|`, `!`, `Alt-!` and `$` prompt for a shell command, as in hx. A browser has no
+shell, so the `shell` option runs it: `shell: (command, input) => output`, which can return
+a promise and throws if the command fails. Unlike in hx, a key pressed before the command
+ends discards its output.
 Syntax selection requires a Helix Tree-sitter grammar. The default build has no
 bundled grammar. Browser input, themes, UI and clipboard access use CodeMirror
 and browser APIs.

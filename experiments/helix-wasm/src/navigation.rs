@@ -23,6 +23,11 @@ pub(crate) enum RepeatableMotion {
         count: usize,
     },
     SyntaxSelection(SyntaxSelectionMotion),
+    /// A motion to something that only the host knows.
+    Host {
+        name: &'static str,
+        count: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +79,7 @@ impl RepeatableMotion {
         #[cfg(target_os = "wasi")] syntax: Option<&mut crate::syntax::SyntaxSession>,
     ) -> Result<bool, &'static str> {
         let next = match self {
+            Self::Host { .. } => return Ok(false),
             Self::Find(motion, ch) => motion.search_char(text, selection, ch),
             Self::Paragraph { direction, count } => {
                 // Adapted from helix-term's goto_para_impl (MPL-2.0).

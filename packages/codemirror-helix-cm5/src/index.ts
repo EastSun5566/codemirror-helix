@@ -23,6 +23,7 @@ export type {
   HelixConfig,
   HelixExternalCommand,
   HelixMode,
+  HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
 } from "codemirror-helix-core";

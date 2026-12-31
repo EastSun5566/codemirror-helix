@@ -16,9 +16,18 @@ use session::{Input, Session};
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Message {
-    Open { init: session::Init },
-    Close { id: u32 },
-    Session { id: u32, request: Input },
+    Open {
+        init: session::Init,
+    },
+    Close {
+        id: u32,
+    },
+    Session {
+        id: u32,
+        request: Input,
+    },
+    /// List the commands typed after `:`, for completion.
+    Commands,
 }
 
 #[derive(Default)]
@@ -48,6 +57,7 @@ impl Runtime {
                 .get_mut(&id)
                 .ok_or("Helix session has been closed")?
                 .receive(request),
+            Message::Commands => Ok(json!(session::COMMANDS)),
         }
     }
 }

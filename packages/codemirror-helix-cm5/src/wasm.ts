@@ -1,5 +1,5 @@
 import type CodeMirror from "codemirror";
-import type { HelixMode } from "codemirror-helix-core";
+import type { HelixMode, HelixShell } from "codemirror-helix-core";
 import {
   createWasmEngine,
   helixJumpLabelElement,
@@ -15,6 +15,8 @@ export type { HelixCm5Controller, HelixCm5Options } from "./index.js";
 
 export interface HelixCm5WasmOptions extends HelixCm5Options {
   runtime: HelixRuntime;
+  /** Runs the commands typed after `|`, `Alt-|`, `!`, `Alt-!` and `$`. */
+  shell?: HelixShell;
 }
 
 const wasmOrigin = "+helix-wasm";
@@ -164,7 +166,11 @@ export function helix(
             editor.operation(() => markers.forEach((marker) => marker.clear()));
         },
       },
-      { ...engineOptions, externalCommands: engineOptions.externalCommands ?? {} },
+      {
+        ...engineOptions,
+        externalCommands: engineOptions.externalCommands ?? {},
+        shell: options.shell,
+      },
     );
     let pending: Array<{
       change: CodeMirror.EditorChange;

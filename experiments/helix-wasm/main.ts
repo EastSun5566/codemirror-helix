@@ -20,6 +20,33 @@ const samples = new Map([
   ],
 ]);
 
+/** What the shell commands of the comparison with native hx do. */
+const shellCommands = new Map<string, (input: string) => string>([
+  ["echo hi", () => "hi\n"],
+  ["printf 'a\\nb'", () => "a\nb"],
+  ["printf ''", () => ""],
+  ["cat", (input) => input],
+  ["tr a-z A-Z", (input) => input.replace(/[a-z]/gu, (ch) => ch.toUpperCase())],
+  ["sed s/e/EE/g", (input) => input.replaceAll("e", "EE")],
+  [
+    "grep o",
+    (input) => {
+      const lines = input.split("\n").filter((line) => line.includes("o"));
+      if (!lines.length) {
+        throw new Error("Shell command failed: status 1");
+      }
+      return lines.map((line) => line + "\n").join("");
+    },
+  ],
+]);
+function shell(command: string, input = "") {
+  const run = shellCommands.get(command);
+  if (!run) {
+    throw new Error("Shell command failed: status 1");
+  }
+  return run(input);
+}
+
 async function start() {
   const runtime = await loadHelix();
   const cm5Host = document.querySelector<HTMLElement>("#cm5")!;
@@ -58,6 +85,7 @@ async function start() {
     controller = cm5Helix(cm5, {
       runtime,
       config,
+      shell,
       externalCommands: {
         file_picker: ({ count }) => record("file_picker")(count),
         ":buffer-next": ({ count }) => record(":buffer-next")(count),
@@ -70,7 +98,7 @@ async function start() {
       selection: EditorSelection.cursor(cursor),
       parent: cm6Host,
       extensions: [
-        cm6Helix({ runtime, config }),
+        cm6Helix({ runtime, config, shell }),
         externalCommands.of({
           file_picker: record("file_picker"),
           ":buffer-next": record(":buffer-next"),

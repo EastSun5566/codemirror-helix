@@ -25,6 +25,7 @@ export type {
   HelixPromptRequest,
   HelixScrollCommand,
   HelixSelection,
+  HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
 } from "./types.js";

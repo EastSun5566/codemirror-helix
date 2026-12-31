@@ -589,8 +589,139 @@ test("global search prompts for a query and stores it in the search register", (
   const plain = session("one\n", undefined, options);
   plain.engine.handleKey("Space");
   plain.engine.handleKey("/");
-  assert.equal(prompts.length, 3);
+  assert.deepEqual(plain.errors, []);
+  prompts[3].onSubmit("one");
   assert.deepEqual(plain.errors, ["global_search is not available in this editor"]);
+});
+
+test("shell commands run for one selection after the other", async () => {
+  const prompts = [];
+  const calls = [];
+  let output = (input) => `${input.toUpperCase()}\n`;
+  const app = session("one two\n", undefined, {
+    onPrompt: (request) => prompts.push(request),
+    async shell(command, input) {
+      calls.push([command, input]);
+      await null;
+      return output(input);
+    },
+  });
+  const run = async (key, command) => {
+    app.engine.handleKey(key);
+    const prompt = prompts.at(-1);
+    prompt.onInput(command);
+    prompt.onSubmit(command);
+    await new Promise((resolve) => setTimeout(resolve));
+    return prompt;
+  };
+  const press = (...keys) => keys.forEach((key) => app.engine.handleKey(key));
+  press("%", "s");
+  prompts.at(-1).onSubmit("\\w+");
+  const prompt = await run("|", "up");
+  assert.deepEqual([prompt.kind, prompt.label], ["shell", "pipe:"]);
+  assert.deepEqual(calls.splice(0), [
+    ["up", "one"],
+    ["up", "two"],
+  ]);
+  assert.equal(app.doc, "ONE TWO\n");
+  output = () => "x\n";
+  await run("Alt-!", "x");
+  assert.deepEqual(calls.splice(0), [["x", undefined]]);
+  assert.equal(app.doc, "ONEx TWOx\n");
+  press("u");
+  assert.equal(app.doc, "ONE TWO\n");
+  assert.deepEqual((await run("!", "")).history, ["x", "up"]);
+  assert.equal(app.doc, "xONE xTWO\n");
+
+  // A command that fails stops the others, except for `$`.
+  calls.length = 0;
+  output = () => {
+    throw new Error("failed");
+  };
+  await run("|", "no");
+  assert.equal(calls.splice(0).length, 1);
+  assert.equal(app.doc, "xONE xTWO\n");
+  assert.deepEqual(app.errors.splice(0), ["failed"]);
+  await run("$", "no");
+  assert.equal(calls.length, 2);
+  assert.equal(app.engine.snapshot().selections.length, 2);
+  assert.deepEqual(app.errors, []);
+});
+
+test("shell output is discarded once the user goes on without it", async () => {
+  for (const interrupt of [
+    (app) => app.engine.handleKey("l"),
+    (app) => app.replace(0, 0, "z"),
+    (app) => app.engine.handleKey("Escape"),
+  ]) {
+    let prompt;
+    let finish;
+    const app = session("one\n", undefined, {
+      onPrompt: (request) => (prompt = request),
+      shell: () => new Promise((resolve) => (finish = resolve)),
+    });
+    app.engine.handleKey("!");
+    prompt.onSubmit("slow");
+    interrupt(app);
+    const { doc } = app;
+    finish("late");
+    await new Promise((resolve) => setTimeout(resolve));
+    assert.equal(app.doc, doc);
+    assert.deepEqual(app.errors, ["Shell output discarded because the editor changed"]);
+  }
+});
+
+test("a shell prompt opens even if the host has no shell", async () => {
+  let prompt;
+  const app = session("one\n", undefined, { onPrompt: (request) => (prompt = request) });
+  for (const key of ["|", "Alt-|", "!", "Alt-!", "$"]) {
+    app.engine.handleKey(key);
+    assert.equal(prompt.kind, "shell");
+    prompt.onSubmit("cat");
+    await new Promise((resolve) => setTimeout(resolve));
+    const error = "Shell commands are not available in this editor";
+    assert.deepEqual(app.errors.splice(0), [error]);
+  }
+  assert.equal(app.doc, "one\n");
+});
+
+test("diagnostics, changes, formatting, completion and debugging belong to the host", () => {
+  const calls = [];
+  const names = ["goto_next_diag", "goto_first_diag", "goto_prev_change"];
+  names.push("format_selections", "completion", "dap_continue", "dap_next");
+  names.push("dap_switch_thread");
+  const externalCommands = Object.fromEntries(
+    names.map((name) => [name, ({ count }) => calls.push([name, count])]),
+  );
+  const app = session("one\ntwo\n", undefined, { externalCommands });
+  const press = (...keys) =>
+    keys.forEach((key) => assert.equal(app.engine.handleKey(key), true));
+  press("3", "]", "d", "2", "Alt-.", "[", "D", "2", "[", "g", "3", "Alt-.");
+  assert.deepEqual(calls.splice(0), [
+    ["goto_next_diag", 1],
+    ["goto_next_diag", 2],
+    ["goto_first_diag", 1],
+    ["goto_prev_change", 2],
+    ["goto_prev_change", 6],
+  ]);
+  press("=", "i", "Ctrl-x", "Escape", ".");
+  assert.deepEqual(calls.splice(0), [
+    ["format_selections", 1],
+    ["completion", 1],
+  ]);
+  // The debug menu stays open until Escape, and unknown keys do nothing.
+  press("Space", "G", "c", "2", "n", "d", "s", "t", "s", "Escape", "c", "Escape");
+  assert.deepEqual(calls.splice(0), [
+    ["dap_continue", 1],
+    ["dap_next", 2],
+    ["dap_switch_thread", 1],
+    ["dap_continue", 1],
+  ]);
+  assert.equal(app.doc, "one\ntwo\n");
+  press("C", "=");
+  assert.deepEqual(calls, []);
+  press("Space", "G", "b");
+  assert.deepEqual(app.errors, ["dap_toggle_breakpoint is not available in this editor"]);
 });
 
 test("block comment tokens come from the configuration", () => {
@@ -646,7 +777,7 @@ test("the command line previews lines, restores them and reports errors", () => 
   assert.deepEqual(app.errors, [
     "'goto': invalid digit found in string",
     "'goto': expected exactly 1 argument, got 0",
-    "Unknown command",
+    "no such command: 'missing'",
   ]);
   assert.deepEqual(calls, [["a", "b"]]);
 
@@ -655,6 +786,177 @@ test("the command line previews lines, restores them and reports errors", () => 
   app.replace(0, 0, "zero\n");
   prompt.onCancel();
   assert.deepEqual(selected(), [{ anchor: 9, head: 10 }]);
+});
+
+/** Opens the command line for each command, as a user would. */
+function commandLine(doc, clipboard, options = {}, host = {}) {
+  let prompt;
+  const messages = [];
+  const app = session(
+    doc,
+    clipboard,
+    {
+      externalCommands: {},
+      ...options,
+      onPrompt: (request) => (prompt = request),
+      onStatus: (event) => event.type !== "mode" && messages.push(event),
+    },
+    host,
+  );
+  return {
+    app,
+    messages,
+    run(command) {
+      messages.length = 0;
+      app.engine.handleKey(":");
+      prompt.onInput(command);
+      prompt.onSubmit(command);
+      return messages.map(({ message }) => message).join("\n");
+    },
+  };
+}
+
+test("typed commands tell messages from errors and expand variables", () => {
+  const { app, messages, run } = commandLine("one two\nthree\n");
+  const cases = [
+    ["echo a  'b c' %{cursor_line} %u{25CF} 100%", "message", "a b c 1 ● 100%"],
+    ["echo %{language} %{buffer_name}", "message", "text [scratch]"],
+    ["echo %sh{date}", "error", /^'echo': shell expansions are not available/u],
+    ["echo %{nope}", "error", "'echo': unknown variable 'nope'"],
+    ["char", "message", '"o" (U+006f) Dec 111 Hex 6f'],
+    ["indent-style", "message", "tabs"],
+    ["sort", "error", /^'sort': Sorting requires multiple selections/u],
+    ["reflow x", "error", "'reflow': invalid digit found in string"],
+    ["yank-join", "message", 'joined and yanked 1 selection to register "'],
+    ["clear-register z", "error", "Register z not found"],
+    ["earlier", "message", "Already at oldest change"],
+    ["earlier 5x", "error", /^'earlier': /u],
+    ["tree-sitter-scopes", "message", "[]"],
+  ];
+  for (const [command, type, expected] of cases) {
+    const message = run(command);
+    assert.equal(messages.at(0)?.type, type, command);
+    if (typeof expected === "string") {
+      assert.equal(message, expected);
+    } else {
+      assert.match(message, expected);
+    }
+  }
+  assert.equal(app.doc, "one two\nthree\n");
+});
+
+test("typed commands go back to a point in time", async () => {
+  const { app, run } = commandLine("one two three\n");
+  app.engine.handleKey("w");
+  app.engine.handleKey("d");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  app.engine.handleKey("d");
+  const edited = app.doc;
+  run("earlier 1s");
+  assert.equal(app.doc, "two three\n");
+  run("later 1m");
+  assert.equal(app.doc, edited);
+});
+
+test("options start from the configuration and change for one session", () => {
+  const { app, run } = commandLine("one\n", undefined, {
+    config: {
+      "editor.scrolloff": 2,
+      "editor.text-width": 60,
+      "editor.auto-pairs": { "<": ">" },
+      "editor.default-yank-register": "a",
+      "editor.smart-tab.enable": false,
+    },
+  });
+  assert.equal(run("get scrolloff"), "2");
+  assert.equal(run("get text-width"), "60");
+  assert.equal(run("get auto-pairs"), '{"<":">"}');
+  assert.equal(run("get default-yank-register"), '"a"');
+  assert.equal(run("get smart-tab.enable"), "false");
+  assert.equal(
+    run("get soft-wrap.enable"),
+    "'get-option': Unknown key `soft-wrap.enable`",
+  );
+  assert.equal(run("toggle scrolloff 2 7"), "'scrolloff' is now set to 7");
+  assert.equal(run("set scrolloff x"), "'set-option': Could not parse field `x`");
+  assert.equal(run("get scrolloff"), "7");
+  assert.equal(
+    run("toggle smart-tab.enable 1"),
+    "'toggle-option': Bad arguments. For boolean configurations use: `:toggle smart-tab.enable`",
+  );
+  assert.equal(commandLine("one\n").run("get scrolloff"), "5");
+  assert.equal(app.doc, "one\n");
+});
+
+test("set-language changes the comments and indentation, not the text", () => {
+  const { app, run } = commandLine("one\n");
+  assert.equal(run("lang"), "text");
+  assert.equal(run("lang python"), "'set-language': invalid language id: python");
+  run("lang typescript");
+  assert.equal(run("lang"), "typescript");
+  assert.equal(run("indent-style"), "2 spaces");
+  app.engine.handleKey("Ctrl-c");
+  assert.equal(app.doc, "// one\n");
+  run("lang text");
+  assert.equal(run("indent-style"), "tabs");
+});
+
+test("clear-register also clears the clipboard and the last search", async () => {
+  const written = [];
+  const { app, run } = commandLine(
+    "one two\n",
+    undefined,
+    { init: { version: 1, registers: { "/": ["two"], a: ["x"] }, search: "two" } },
+    { writeClipboard: async (text) => void written.push(text) },
+  );
+  run("clear-register a");
+  assert.deepEqual(app.engine.snapshot().registers["/"], ["two"]);
+  assert.deepEqual(written, []);
+  run("clear-register +");
+  assert.equal(run("clear-register"), "All registers cleared");
+  assert.deepEqual(written, ["", ""]);
+  assert.deepEqual(app.engine.snapshot().registers, {});
+  assert.equal(app.engine.snapshot().search, "");
+});
+
+test("typed shell commands need the shell of the host", async () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve));
+  const calls = [];
+  const piped = commandLine("one two\n", undefined, {
+    shell: (command, input) => {
+      calls.push([command, input]);
+      return "1";
+    },
+  });
+  piped.run("pipe wc -w");
+  await flush();
+  assert.deepEqual(calls, [["wc -w", "o"]]);
+  assert.equal(piped.app.doc, "1ne two\n");
+  const missing = commandLine("one\n");
+  missing.run("insert-output date");
+  await flush();
+  assert.deepEqual(missing.app.errors, [
+    "Shell commands are not available in this editor",
+  ]);
+});
+
+test("the command panel lists the commands that Helix runs", () => {
+  let listed = [];
+  const app = session(
+    "one\n",
+    undefined,
+    {},
+    {
+      openCommandPanel: (_run, _text, commands) => (listed = commands),
+    },
+  );
+  app.engine.handleKey(":");
+  const names = listed.flatMap(({ name, aliases }) => [name, ...aliases]);
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(
+    ["goto", "g", "sort", "set-option", "set", "|"].every((n) => names.includes(n)),
+  );
+  assert.ok(listed.every(({ help }) => help.length > 0));
 });
 
 test("macros record prompts and typed text, and report their state", async () => {

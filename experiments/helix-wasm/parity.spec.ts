@@ -382,6 +382,9 @@ const commanding: Fixture[] = [
     [...typed("3"), "g", "g", ":", "Enter"],
     [...typed("3"), "g", "g", ":", "Enter", "Ctrl-o"],
     [":", "Enter", "l"],
+    // The next key belongs to the editor again, whatever became of the command.
+    [...typed("nope"), "l"],
+    [":", "n", "Escape", "l"],
     [":", "ArrowUp", "3", "Enter"],
     [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "Enter"],
     [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "ArrowUp", "Enter"],
@@ -586,6 +589,83 @@ const fromRegister: Fixture[] = [
   ["y", "i", "Ctrl-r", "Paste:Z", '"', "Escape"],
   ["w", '"', "Alt-a", "y", '"', "a", "p"],
 ].map((keys): Fixture => ({ text: lines, start: [1, 2], keys }));
+const shell = (key: string, command: string) => [key, ...command, "Enter"];
+const shelling = [
+  [...shell("!", "echo hi"), "l"],
+  ["w", ...shell("!", "echo hi"), "u"],
+  ["w", ...shell("Alt-!", "echo hi"), "d"],
+  ["x", ...shell("!", "echo hi")],
+  ["x", ...shell("Alt-!", "echo hi")],
+  ["C", "C", ...shell("!", "printf 'a\\nb'")],
+  ["%", "s", "a", "|", "e", "Enter", ...shell("Alt-!", "echo hi"), "d"],
+  // Only the first selection decides whether the line ending stays.
+  ["%", "s", ".", "\\", "n", "Enter", ...shell("!", "echo hi")],
+  ["x", ...shell("|", "tr a-z A-Z"), "u"],
+  ["w", "Alt-;", ...shell("|", "tr a-z A-Z")],
+  ["%", "s", "[", "a", "-", "z", "]", "+", "Enter", ...shell("|", "sed s/e/EE/g"), ")"],
+  ["%", "Alt-s", ...shell("|", "echo hi"), "d"],
+  ["%", ...shell("|", "grep o")],
+  ["w", ...shell("|", "printf ''"), "l"],
+  ["v", "l", ...shell("|", "tr a-z A-Z"), "l"],
+  ["3", "w", '"', "a", ...shell("|", "tr a-z A-Z"), "l"],
+  ["w", ...shell("|", "exit 1"), "l"],
+  ["%", "Alt-s", ...shell("|", "grep o"), "l"],
+  ["w", ...shell("Alt-|", "cat"), "l"],
+  ["%", "Alt-s", ...shell("$", "grep o"), "d"],
+  ["%", "Alt-s", ")", ")", ...shell("$", "grep o"), "Alt-,"],
+  ["%", "Alt-s", ...shell("$", "exit 1"), "d"],
+  ["!", ..."echo", "Escape", "l"],
+  ["|", "Enter", "l"],
+  // The history is in the `|` register.
+  [...shell("!", "echo hi"), "j", "!", "Enter"],
+  [
+    ...shell("!", "echo hi"),
+    ...shell("Alt-|", "cat"),
+    "|",
+    "ArrowUp",
+    "ArrowUp",
+    "Enter",
+  ],
+  [...shell("!", "echo hi"), ...shell("!", "echo hi"), '"', "|", "p"],
+  ["w", "Q", ...shell("|", "tr a-z A-Z"), "w", "Q", "q"],
+  ["Q", ...shell("!", "echo hi"), "l", "Q", "2", "q", ...showMacro],
+  // Without a language server, a diff or a debugger, these keys only end the menu.
+  ["=", "l"],
+  ["C", "=", "l"],
+  ["[", "d", "]", "D", "l"],
+  ["[", "g", "]", "G", "l"],
+  ["f", "e", "]", "d", "Alt-.", "l"],
+  ["f", "e", "]", "g", "Alt-.", "l"],
+  ["f", "e", "]", "D", "Alt-.", "l"],
+  ["f", "e", "[", "G", "Alt-.", "l"],
+  ["i", "Ctrl-x", "x", "Escape", "j", "."],
+  [" ", "G", "c", "d", "l", "Escape", "l"],
+  [" ", "G", "2", "n", "o", "Escape", "w"],
+  [" ", "G", "s", "f", "d", "Escape", "l"],
+  [" ", "G", "s", "d", "Escape", "l"],
+  [" ", "G", "s", "Escape", "d", "Escape", "l"],
+].map((keys): Fixture => ({ text: lines, start: [1, 2], keys }));
+const longWords = [
+  ["W"],
+  ["2", "W"],
+  ["B"],
+  ["E"],
+  ["2", "E"],
+  ["v", "W"],
+  ["v", "E", "B"],
+  ["W", "d", "."],
+  ["E", "Alt-."],
+  ["*", "n", "N"],
+  ["*", "2", "N"],
+  ["*", "v", "N"],
+  ["*", "v", "n", "N"],
+].map(
+  (keys): Fixture => ({
+    text: "foo-bar baz.qux one\n  two-three four.five\nfoo-bar six\n\nbaz.qux end\n",
+    start: [1, 5],
+    keys,
+  }),
+);
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -635,6 +715,128 @@ const inserting: Fixture[] = [
   { text: lines, start: [1, 1], keys: ["/", "m", "Backspace", "Enter"] },
   { text: lines, start: [1, 1], keys: ["/", "m", "Backspace", "Escape"] },
 ];
+/** Commands typed after `:` that change the text, the selection, a register or an option. */
+const mixedCase = "beta Alpha gamma alpha Beta\n";
+const prose =
+  "The quick brown fox jumps over the lazy dog.\nPack my box\nwith five dozen 🙂 liquor jugs.\n";
+const typing: Fixture[] = [
+  ...[
+    typed("sort"),
+    typed("sort -r"),
+    typed("sort -i"),
+    typed("sort --reverse --insensitive"),
+    [...typed("sort"), "u"],
+    ["Alt-;", ...typed("sort")],
+    ["(", ...typed("sort"), "d"],
+    typed("yank-join"),
+    typed("yank-join ,"),
+    typed('yank-join " and "'),
+    typed("yank-join %u{25CF}"),
+    ["v", ...typed("yank-join -"), "l"],
+    typed("reflow 3"),
+    typed("sort x"),
+  ].map(
+    (keys): Fixture => ({
+      text: mixedCase,
+      start: [1, 1],
+      keys: ["%", "s", "\\", "w", "+", "Enter", ...keys],
+    }),
+  ),
+  ...[typed("sort"), typed("sort -r")].map(
+    (keys): Fixture => ({
+      text: "pear\n\nfig 🙂\napple\n",
+      start: [1, 1],
+      keys: ["%", "Alt-s", ...keys],
+    }),
+  ),
+  ...[
+    ["%", ...typed("reflow 20")],
+    ["%", ...typed("reflow")],
+    ["%", ...typed("set text-width 12"), ...typed("reflow")],
+    ["%", ...typed("reflow 20"), "u"],
+    ["x", "Alt-;", ...typed("reflow 10")],
+    ["x", "C", ...typed("reflow 9"), "("],
+    ["%", ...typed("reflow x")],
+    ["%", ...typed("reflow 0")],
+  ].map((keys): Fixture => ({ text: prose, start: [1, 1], keys })),
+  ...[
+    ["d", "w", "d", ...typed("earlier 2")],
+    ["d", "w", "d", ...typed("earlier")],
+    ["d", "w", "d", ...typed("ear 9"), ...typed("later 1")],
+    ["d", "w", "d", ...typed("earlier 1h"), ...typed("lat 1h")],
+    ["d", "u", "w", "d", ...typed("earlier 3"), ...typed("later 2")],
+    ["d", "w", "d", ...typed("earlier 5x")],
+    ["w", "d", "v", ...typed("earlier 1"), "l"],
+    ['"', "a", ":", ..."yank-join", "Enter"],
+    ["w", ...typed("clipboard-yank"), ...typed("clipboard-paste-after")],
+    ["w", ...typed("clipboard-yank"), ...typed("clipboard-paste-before")],
+    ["w", ...typed("clipboard-yank"), "w", ...typed("clipboard-paste-replace")],
+    ["w", ...typed("clipboard-yank"), "v", ...typed("clipboard-paste-after")],
+    ["w", ...typed("clipboard-yank"), "v", "l", ...typed("clipboard-paste-replace")],
+    ["w", ...typed("primary-clipboard-yank"), ...typed("primary-clipboard-paste-after")],
+    ["w", "C", ...typed("clipboard-yank-join ,"), ...typed("clipboard-paste-before")],
+    ["w", "C", ...typed("clipboard-yank"), ...typed("clipboard-paste-after")],
+    ["w", "y", ...typed('clear-register "')],
+    ["w", "y", ...typed("clear-register")],
+    ["w", "y", ...typed("clear-register a")],
+    ["w", "y", ...typed("clear-register ab")],
+    [...typed("indent-style 3"), ">"],
+    [...typed("indent-style T"), ">", ">"],
+    [...typed("indent-style 0"), ">"],
+    [...typed("indent-style 17"), ">"],
+    [...typed("indent-style 5"), "i", "Tab", "Escape"],
+    [...typed("lang javascript"), "Ctrl-c"],
+    [...typed("lang javascript"), ">"],
+    [...typed("indent-style 5"), ...typed("lang json"), ">"],
+    [...typed("lang javascript"), ...typed("lang text"), "Ctrl-c"],
+    [...typed("lang nope"), "Ctrl-c"],
+    [...typed("set auto-pairs false"), "i", "(", "Escape"],
+    [...typed("toggle auto-pairs"), "i", "(", "Escape"],
+    [...typed("toggle auto-pairs"), ...typed("toggle auto-pairs"), "i", "(", "Escape"],
+    [...typed('set auto-pairs {"<": ">"}'), "i", "<", "(", "Escape"],
+    [...typed("set auto-pairs nope"), "i", "(", "Escape"],
+    [...typed("toggle default-yank-register a b"), "w", "y"],
+    ["2", "j", ...typed("goto %u{32}")],
+    ["j", "l", ...typed("goto %{cursor_column}")],
+    [...typed("echo %{cursor_line}"), ...typed("noop"), "l"],
+    ["Q", "w", ...typed("yank-join"), "d", "Q", "q"],
+    ["w", ":", ..."yank-j", "Escape", "d"],
+    ["w", "d", ...typed("earlier"), ":", "Enter", "w"],
+  ].map((keys): Fixture => ({ text: lines, start: [1, 1], keys })),
+  {
+    text: lines,
+    start: [1, 1],
+    keys: [...typed("set default-yank-register a"), "w", "y"],
+    register: "a",
+  },
+  { text: lines, start: [1, 1], keys: ["w", ...typed("clipboard-yank")], register: "+" },
+  { text: lines, start: [1, 1], keys: ["w", "y", ...typed("clear-register /")] },
+  ...[
+    ["%", "s", "\\", "w", "+", "Enter", ...typed("pipe tr a-z A-Z")],
+    ["w", ...typed("| sed s/e/EE/g")],
+    ["w", ...typed("insert-output echo hi")],
+    ["w", "C", ...typed("append-output echo hi")],
+    ["w", ...typed("pipe-to cat")],
+    ["w", ...typed("pipe grep zzz")],
+  ].map((keys): Fixture => ({ text: lines, start: [1, 1], keys })),
+  ...[
+    [...typed("set scrolloff 3"), "7", "j"],
+    [...typed("set scrolloff 3"), "Ctrl-d", "k", "k", "k"],
+    [...typed("toggle scrolloff 0 2"), "9", "j"],
+    ["x", "d", "g", "e", ...typed("earlier"), "l"],
+    ["x", "d", "g", "e", ...typed("earlier")],
+    ["%", "Alt-s", ...typed("sort -r")],
+    ["%", ...typed("reflow 40")],
+  ].map(
+    (keys): Fixture => ({
+      text: viewportText,
+      start: [12, 4],
+      keys,
+      window: scrolled,
+    }),
+  ),
+];
+
 const cases: Fixture[] = [
   ...scrolling,
   ...following,
@@ -643,8 +845,11 @@ const cases: Fixture[] = [
   ...spacing,
   ...jumping,
   ...commanding,
+  ...typing,
   ...recording,
   ...fromRegister,
+  ...shelling,
+  ...longWords,
   { text: viewportText, start: [12, 4], keys: ["Ctrl-b"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: ["Ctrl-u", "g", "t"], window: scrolled },
   { text: viewportText, start: [12, 4], keys: "zbgt", window: scrolled },
@@ -1626,6 +1831,19 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
     },
     { text: generic, language: "typescript", start: [2, 11], keys: "maf" },
     {
+      text: generic,
+      language: "typescript",
+      start: [2, 11],
+      keys: [...typed("lang text"), "m", "i", "f"],
+    },
+    { text: fn, start: [2, 16], keys: [...typed("lang javascript"), "m", "i", "f"] },
+    {
+      text: array,
+      language: "javascript",
+      start: [1, 1],
+      keys: [...typed("set smart-tab.enable false"), "A", "Tab", "x", "Escape"],
+    },
+    {
       text: jsx,
       language: "tsx",
       start: [1, value],
@@ -2038,6 +2256,33 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     ).toEqual(["open  x", "1"]);
   });
 
+  it("completes the commands of Helix and keeps their history in CM6", async () => {
+    await browser.execute(() => {
+      window.helixWasmPoc.reset("one two\n", 0);
+      window.helixWasmPoc.cm6.focus();
+    });
+    const input = $("#cm6 .cm-hx-command-input");
+    for (const key of [":", "r", "e", "f", "Tab"]) {
+      await press(key);
+    }
+    await expect(input).toHaveValue("reflow");
+    await expect($("#cm6 .cm-hx-command-help")).toHaveText(
+      expect.stringContaining("Hard-wrap"),
+    );
+    for (const key of ["Escape", ...typed("get text-width")]) {
+      await press(key);
+    }
+    await expect($("#cm6 .cm-hx-command-panel")).toHaveText(
+      expect.stringContaining("80"),
+    );
+    // A yank changes the registers, but not what was typed before.
+    for (const key of ["y", ...typed("noop"), "y", ":", "ArrowUp", "ArrowUp"]) {
+      await press(key);
+    }
+    await expect(input).toHaveValue("get text-width");
+    await press("Escape");
+  });
+
   it("shows the register of a macro while it is recorded", async () => {
     await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
     for (const name of ["cm5", "cm6"] as const) {
@@ -2096,11 +2341,15 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
             ? "jump "
             : commanding.includes(fixture)
               ? "command "
-              : recording.includes(fixture)
-                ? "macro "
-                : fromRegister.includes(fixture)
-                  ? "register "
-                  : "";
+              : typing.includes(fixture)
+                ? "typable "
+                : recording.includes(fixture)
+                  ? "macro "
+                  : fromRegister.includes(fixture)
+                    ? "register "
+                    : shelling.includes(fixture)
+                      ? "shell "
+                      : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");
