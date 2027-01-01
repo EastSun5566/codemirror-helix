@@ -42,7 +42,7 @@
     "@wdio/mocha-framework": "catalog:",
     "@wdio/spec-reporter": "catalog:",
     "@wdio/types": "catalog:",
-    "esbuild": "^0.25.9",
+    "esbuild": "^0.28.0",
     "typescript": "catalog:",
     "vite": "catalog:",
     "webdriverio": "catalog:"

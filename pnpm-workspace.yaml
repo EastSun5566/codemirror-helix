@@ -36,4 +36,4 @@ catalog:
   webdriverio: ^9.33.1
   codemirror: 5.65.21
   typescript: ^7.0.2
-  vite: ^7.3.7
+  vite: ^8.4.1
