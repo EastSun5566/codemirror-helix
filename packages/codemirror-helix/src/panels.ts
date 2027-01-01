@@ -195,6 +195,14 @@ export class CommandPanel implements Panel {
     return readSyncRegister(this.view.state, ":")?.at(0)?.toString() ?? "";
   }
 
+  /** Run a command line that a key is bound to, which hx does not add to the history. */
+  runBoundCommand(value: string) {
+    const message = this.runCommand(value);
+    if (message) {
+      this.showMessage(message);
+    }
+  }
+
   private runCommand(value: string): CommandPanelMessage | void {
     const [cmd, ...args] = value.trimEnd().split(/ +/);
     if (!cmd) {

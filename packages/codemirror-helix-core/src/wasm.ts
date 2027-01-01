@@ -110,6 +110,8 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
   ): void;
   /** Run the text typed after `:` in a macro as if the command panel submitted it. */
   submitCommand?(run: HelixCommandLine, text: string): void;
+  /** Run the command line of a key, if Helix itself does not define its command. */
+  runCommandLine?(line: string): void;
   /** Replay a macro once the editor shows the result of the current key. */
   afterKey?(run: () => void): void;
   /** Show which register records a macro. */
@@ -153,6 +155,8 @@ export interface WasmHelixEngine extends HelixEngine {
   syncSelection(): void;
   resync(): void;
   runCommand(command: string): boolean;
+  /** Run a command by its name in an hx config, such as `undo`, whatever the keys do. */
+  runHelixCommand(name: string): boolean;
   /** Paste text as a terminal does, in any mode. */
   paste(text: string): void;
   /** Apply the scroll margins after the user edited the text without a key binding. */
@@ -193,7 +197,9 @@ type HostEffect =
       keepGoing: boolean;
     }
   | { type: "command"; name: HelixHostCommand; count: number; args: string[] }
-  | { type: "replay"; register: string; keys: string[]; count: number };
+  | { type: "typed"; line: string }
+  | { type: "commandLine" }
+  | { type: "replay"; register: string; keys: string[]; count: number; bound: boolean };
 
 /** A macro that is being replayed. */
 interface Macro {
@@ -216,6 +222,8 @@ interface Reply {
   cursor?: number;
   awaitingKey: "goto" | "view" | "space" | "window" | "jump" | "target" | null;
   recording?: string | null;
+  /** The key has more commands, which run once the host did its part of this one. */
+  more?: boolean;
   action: {
     handled: boolean;
     changes: HelixChange[];
@@ -239,8 +247,13 @@ const typableCommands: Partial<Record<HelixHostCommand, string>> = {
   goto_previous_buffer: ":buffer-previous",
 };
 
+/** Commands that need to know every visible row. */
+const rowCommands = /\b(goto_window_(top|center|bottom)|goto_word|extend_to_word)\b/u;
+
 const visibleRequests = new Set([
   "key",
+  "command",
+  "continue",
   "paste",
   "prompt",
   "commandLine",
@@ -359,6 +372,9 @@ export function createWasmEngine(
   if (search && !recoverableRegisters["/"]) {
     recoverableRegisters["/"] = [search];
   }
+  const keys = JSON.stringify(options.config?.keys ?? {});
+  const bindsRows = rowCommands.test(keys);
+  const bindsMeta = /(Meta|Cmd|Win)-/u.test(keys);
   const size = (option: string) => {
     const value = options.config?.[option];
     return Number.isSafeInteger(value) && (value as number) >= 0
@@ -385,6 +401,7 @@ export function createWasmEngine(
         continueComments: options.config?.["editor.continue-comments"],
         indentHeuristic: options.config?.["editor.indent-heuristic"],
         jumpLabelAlphabet: options.config?.["editor.jump-label-alphabet"],
+        keys: options.config?.keys,
         search: {
           "smart-case": options.config?.["editor.search.smart-case"],
           "wrap-around": options.config?.["editor.search.wrap-around"],
@@ -414,7 +431,7 @@ export function createWasmEngine(
   function request(payload: object) {
     // Reveal the cursor as hx does, except for edits that the host only reports.
     const visible = "type" in payload && visibleRequests.has(String(payload.type));
-    const everyRow = awaitingKey === "goto";
+    const everyRow = bindsRows || awaitingKey === "goto";
     const reply = send!({
       op: "session",
       id,
@@ -519,8 +536,17 @@ export function createWasmEngine(
     if (action.scroll) {
       adapter.scrollWindow?.(action.scroll);
     }
-    if (action.effect) {
-      handleEffect(action.effect);
+    const { effect } = action;
+    // As in hx, a macro only starts after all commands of the key that runs it.
+    const replay = effect?.type === "replay";
+    if (effect && !replay) {
+      handleEffect(effect);
+    }
+    if (reply.more && !destroyed && !suspended) {
+      apply(request({ type: "continue" }));
+    }
+    if (effect && replay) {
+      handleEffect(effect);
     }
   }
 
@@ -642,10 +668,12 @@ export function createWasmEngine(
 
   function handleEffect(effect: HostEffect) {
     if (effect.type === "replay") {
-      const { register, keys, count } = effect;
+      const { register, keys, count, bound } = effect;
       if (macros.some((macro) => macro.register === register)) {
         report(
-          `Cannot replay from register [${register}] because already replaying from same register`,
+          bound
+            ? `Cannot execute macro because the [${register}] register is already playing a macro`
+            : `Cannot replay from register [${register}] because already replaying from same register`,
         );
         return;
       }
@@ -662,6 +690,18 @@ export function createWasmEngine(
       if (handler) {
         runExternal(handler, effect.args, effect.count);
       }
+      return;
+    }
+    if (effect.type === "typed") {
+      if (adapter.runCommandLine) {
+        adapter.runCommandLine(effect.line);
+      } else {
+        runHostLine(effect.line);
+      }
+      return;
+    }
+    if (effect.type === "commandLine") {
+      openCommandLine();
       return;
     }
     if (effect.type === "jumpLabels") {
@@ -813,9 +853,54 @@ export function createWasmEngine(
       });
     }
     const line = typed || history[0] || "";
-    if (!commandLine("submit", line, typed) && line.trim() && !engine.runCommand(line)) {
+    if (!commandLine("submit", line, typed)) {
+      runHostLine(line);
+    }
+  }
+
+  function runHostLine(line: string) {
+    if (line.trim() && !engine.runCommand(line)) {
       report(`no such command: '${line.trim().split(/\s+/u)[0]}'`);
     }
+  }
+
+  const hasCommandLine =
+    adapter.openCommandPanel !== undefined ||
+    (options.onPrompt !== undefined && options.externalCommands !== undefined);
+
+  function openCommandLine() {
+    if (!hasCommandLine) {
+      return;
+    }
+    let typed = "";
+    const prompt: HelixPromptRequest = {
+      kind: "command",
+      label: ":",
+      initialValue: "",
+      history: commandHistory(),
+      onInput(text, recalled) {
+        typed = text;
+        commandLine(recalled ? "recall" : "update", text);
+      },
+      onCancel: () => void commandLine("cancel", typed),
+      onSubmit(command) {
+        if (adapter.submitCommand) {
+          adapter.submitCommand(commandLine, command);
+        } else {
+          submitCommand(command);
+        }
+      },
+    };
+    openPrompt(
+      prompt,
+      adapter.openCommandPanel &&
+        ((text) =>
+          adapter.openCommandPanel?.(
+            commandLine,
+            text,
+            send!({ op: "commands" }) as HelixTypableCommand[],
+          )),
+    );
   }
 
   function syncSelection() {
@@ -910,44 +995,8 @@ export function createWasmEngine(
         request({ type: "record", key });
         return true;
       }
-      if (!awaitingKey && key === ":" && mode !== "insert") {
-        // The host opens the prompt, but the key still ends a count or register.
-        if (adapter.openCommandPanel || (options.onPrompt && options.externalCommands)) {
-          request({ type: "key", key });
-          let typed = "";
-          const prompt: HelixPromptRequest = {
-            kind: "command",
-            label: ":",
-            initialValue: "",
-            history: commandHistory(),
-            onInput(text, recalled) {
-              typed = text;
-              commandLine(recalled ? "recall" : "update", text);
-            },
-            onCancel: () => void commandLine("cancel", typed),
-            onSubmit(command) {
-              if (adapter.submitCommand) {
-                adapter.submitCommand(commandLine, command);
-              } else {
-                submitCommand(command);
-              }
-            },
-          };
-          openPrompt(
-            prompt,
-            adapter.openCommandPanel &&
-              ((text) =>
-                adapter.openCommandPanel?.(
-                  commandLine,
-                  text,
-                  send!({ op: "commands" }) as HelixTypableCommand[],
-                )),
-          );
-          return true;
-        }
-      }
       // hx never sees keys such as Cmd-C, which the terminal handles itself.
-      if (/(^|-)Meta-/u.test(key)) {
+      if (!bindsMeta && /(^|-)Meta-/u.test(key)) {
         return false;
       }
       const reply = request({ type: "key", key });
@@ -957,6 +1006,24 @@ export function createWasmEngine(
         }
         apply(reply);
       }
+      return (
+        reply.action.handled &&
+        (hasCommandLine || reply.action.effect?.type !== "commandLine")
+      );
+    } catch (error) {
+      recover(error);
+      return false;
+    }
+  }
+
+  function runHelixCommand(name: string) {
+    if (destroyed || suspended) {
+      return false;
+    }
+    try {
+      syncSelection();
+      const reply = request({ type: "command", name });
+      apply(reply);
       return reply.action.handled;
     } catch (error) {
       recover(error);
@@ -1008,7 +1075,7 @@ export function createWasmEngine(
         if (next === "normal") {
           resetMode();
         } else {
-          handleKey(next === "select" ? "v" : "i");
+          runHelixCommand(next === "select" ? "select_mode" : "insert_mode");
         }
       }
     },
@@ -1028,6 +1095,7 @@ export function createWasmEngine(
         changeTheme(next.theme);
       }
     },
+    runHelixCommand,
     runCommand(command) {
       const [name, ...args] = command.trim().split(/\s+/u);
       const handler = externalCommand(name);

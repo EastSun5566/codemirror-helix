@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Key } from "webdriverio";
 import type CodeMirror from "codemirror";
 import type { EditorView } from "@codemirror/view";
+import type { HelixConfig, HelixKeyBindings } from "codemirror-helix-core";
 
 declare global {
   interface Window {
@@ -19,6 +20,7 @@ declare global {
         wrapWidth?: number,
         language?: string,
         scrolloff?: number,
+        keys?: HelixConfig["keys"],
       ): void;
       readRegister(name: "cm5" | "cm6", register: string): readonly string[] | undefined;
       getMode(name: "cm5" | "cm6"): string | undefined;
@@ -37,6 +39,8 @@ interface Fixture {
   syntaxFragment?: string;
   window?: { rows: number; scrolloff?: number; scrollAtCursorLine?: boolean };
   jumpLabel?: string;
+  /** The `[keys]` section of the config. */
+  bindings?: HelixConfig["keys"];
 }
 
 const words = "one two three\n";
@@ -921,7 +925,297 @@ if (process.env.HELIX_WASM_SYNTAX) {
   );
 }
 
+// Commands that hx has no default key for.
+const unbound: Fixture[] = [
+  ...[
+    "no_op",
+    "move_prev_word_end",
+    "move_prev_long_word_end",
+    "move_next_sub_word_start",
+    "move_prev_sub_word_start",
+    "move_next_sub_word_end",
+    "move_prev_sub_word_end",
+    "extend_prev_word_end",
+    "extend_prev_long_word_end",
+    "extend_next_sub_word_start",
+    "extend_prev_sub_word_start",
+    "extend_next_sub_word_end",
+    "extend_prev_sub_word_end",
+    "extend_line",
+    "extend_line_above",
+    "select_line_above",
+    "select_line_below",
+    "goto_file_end",
+    "extend_to_file_end",
+    "extend_to_first_nonwhitespace",
+    "extend_to_line_end_newline",
+    "goto_next_tabstop",
+    "goto_prev_tabstop",
+  ].flatMap((command) =>
+    [
+      ["K"],
+      ["2", "K"],
+      ["v", "K", "K"],
+      ["w", "K", "3", "K", "d"],
+      ["e", "Alt-;", "K", "K"],
+    ].map(
+      (keys): Fixture => ({
+        text: "one twoThree four_five\n  six.seven HTTPServer\n\neight nine\nten\n",
+        start: [2, 8],
+        keys,
+        bindings: { normal: { K: command }, select: { K: command } },
+      }),
+    ),
+  ),
+  ...["half_page_up", "half_page_down", "page_cursor_up", "page_cursor_down"].flatMap(
+    (command) =>
+      [
+        ["K", "g", "t"],
+        ["v", "K", "K"],
+      ].map(
+        (keys): Fixture => ({
+          text: viewportText,
+          start: [14, 3],
+          keys,
+          window: { ...scrolled, rows: 9 },
+          bindings: { normal: { K: command }, select: { K: command } },
+        }),
+      ),
+  ),
+  ...["goto_window_top", "goto_window_center", "goto_window_bottom"].flatMap((command) =>
+    [["K"], ["2", "K"], ["v", "K"]].map(
+      (keys): Fixture => ({
+        text: viewportText,
+        start: [14, 3],
+        keys,
+        window: scrolled,
+        bindings: { normal: { K: command }, select: { K: command } },
+      }),
+    ),
+  ),
+  ...["goto_word", "extend_to_word"].map(
+    (command): Fixture => ({
+      text: viewportText,
+      start: [3, 1],
+      keys: ["K", "a", "f"],
+      window: windowed,
+      bindings: { normal: { K: command } },
+    }),
+  ),
+  ...[
+    "yank_joined",
+    "yank_joined_to_clipboard",
+    "yank_joined_to_primary_clipboard",
+    "yank_to_primary_clipboard",
+    "yank_main_selection_to_primary_clipboard",
+    "reverse_selection_contents",
+    "rotate_selections_first",
+    "rotate_selections_last",
+    "make_search_word_bounded",
+  ].flatMap((command) =>
+    [["K"], ["v", "2", "K", "l"], ["(", '"', "a", "K", ",", "d"]].map(
+      (keys): Fixture => ({
+        text: words,
+        start: [1, 1],
+        keys: [...eachWord, "*", ...keys],
+        register: command.includes("primary")
+          ? "*"
+          : command.includes("clipboard")
+            ? "+"
+            : '"',
+        bindings: { normal: { K: command }, select: { K: command } },
+      }),
+    ),
+  ),
+  ...[
+    "paste_primary_clipboard_after",
+    "paste_primary_clipboard_before",
+    "replace_selections_with_primary_clipboard",
+  ].flatMap((command) =>
+    [
+      ["w", "K"],
+      ["w", "2", "K", "u"],
+      ["w", "v", "K", "l"],
+    ].map(
+      (keys): Fixture => ({
+        text: words,
+        start: [1, 1],
+        keys: ["e", "M", ...keys],
+        bindings: {
+          normal: { M: "yank_to_primary_clipboard", K: command },
+          select: { K: command },
+        },
+      }),
+    ),
+  ),
+  ...[
+    ["y", "K", "a", "b"],
+    ["e", '"', "a", "y", "K", "a", "b"],
+    ["K", "z", "b"],
+    ["e", "y", '"', "b", "K", '"', "b"],
+    ["K", "Escape", "l"],
+  ].map(
+    (keys): Fixture => ({
+      text: words,
+      start: [1, 1],
+      keys,
+      register: "b",
+      bindings: { normal: { K: "copy_between_registers" } },
+    }),
+  ),
+];
+
+const sequence = ["open_below", "normal_mode"];
+const escaping = { insert: { j: { k: "normal_mode" } } };
+const binding: Fixture[] = [
+  ...(
+    [
+      [{ normal: { ret: sequence } }, ["Enter", "i", "x", "Escape"]],
+      [{ normal: { ret: sequence } }, ["2", "Enter", "u", "w"]],
+      [{ normal: { ret: sequence } }, ["Enter", "Enter", ".", "Escape"]],
+      [{ normal: { X: ["delete_selection", "delete_selection"] } }, ["e", "X", "u"]],
+      [{ normal: { X: ["move_char_right", "move_line_down"] } }, ["2", "X"]],
+      [
+        { normal: { X: ["select_line_below", "yank", "delete_selection"] } },
+        ['"', "a", "X", "p"],
+      ],
+      [
+        { normal: { X: ["select_line_below", "change_selection"] } },
+        ["X", "a", "Escape"],
+      ],
+      [
+        { normal: { X: ["select_line_below", "change_selection"] } },
+        ["X", "a", "Escape", "j", "."],
+      ],
+      [{ normal: { X: ["delete_selection", "paste_after", "undo"] } }, ["e", "X", "u"]],
+      [{ normal: { X: ["delete_selection", "undo"] } }, ["e", "X"]],
+      [{ normal: { X: ["delete_selection", "redo"] } }, ["e", "d", "u", "X", "U"]],
+      [{ normal: { X: ["find_next_char", "delete_selection"] } }, ["X", "e", "l"]],
+      [{ normal: { X: ["replace", "move_char_right"] } }, ["X", "z", "d"]],
+      [{ normal: { X: ["select_mode", "goto_line_end"] } }, ["X", "l", "d"]],
+      [
+        { normal: { X: ["insert_mode", "normal_mode", "append_mode"] } },
+        ["X", "z", "Escape"],
+      ],
+      [{ normal: { X: [] } }, ["X", "l"]],
+      [{ normal: { X: ":goto 2" } }, ["X", "d"]],
+      [{ normal: { X: [":goto 2", "delete_selection"] } }, ["X", "u"]],
+      [{ normal: { X: [":goto x", "delete_selection"] } }, ["X"]],
+      [{ normal: { X: ":echo" } }, ["3", "X", "l"]],
+      [{ normal: { X: ":yank-join ," } }, [...eachWord, "X"]],
+      [{ normal: { X: "@wd" } }, ["X", "u"]],
+      [{ normal: { X: "@wd" } }, ["2", "X"]],
+      [{ normal: { X: "@ihi<esc>" } }, ["X", "w", "."]],
+      [{ normal: { X: "@2" } }, ["X", "l"]],
+      [{ normal: { X: "@X" } }, ["X", "l"]],
+      [{ normal: { X: "@<ret>", ret: "@wd" } }, ["X", "l"]],
+      [{ normal: { X: "@wd" } }, ["Q", "X", "l", "Q", "q"]],
+      [{ normal: { g: { a: "delete_selection" } } }, ["g", "a", "g", "l", "d"]],
+      [{ normal: { g: "delete_selection" } }, ["g", "l"]],
+      [{ normal: { g: { l: { l: "goto_line_end" } } } }, ["g", "l", "l", "d"]],
+      [{ normal: { X: { Y: { Z: "goto_line_end" } } } }, ["X", "Y", "Z", "d"]],
+      [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "z", "l"]],
+      [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "Escape", "l"]],
+      [{ normal: { X: { Y: "move_char_right" } } }, ["3", "X", "Y"]],
+      [{ normal: { X: { Y: "delete_selection" } } }, ['"', "a", "X", "Y", '"', "a", "P"]],
+      [{ normal: { X: { "2": "goto_line_end" } } }, ["X", "2", "d"]],
+      [{ normal: { X: { "2": "goto_line_end" } } }, ["3", "X", "2", "d"]],
+      [{ normal: { "2": "goto_line_end" } }, ["2", "l"]],
+      [{ normal: { "2": "goto_line_end" } }, ["3", "2", "l"]],
+      [{ normal: { "0": "goto_line_end" } }, ["0", "d"]],
+      [{ normal: { ".": "goto_line_end" } }, ["i", "a", "Escape", "."]],
+      [{ normal: { X: { ".": "goto_line_end" } } }, ["X", ".", "d"]],
+      [{ normal: { esc: "delete_selection" } }, ["Escape", "l"]],
+      [
+        { normal: { esc: ["collapse_selection", "keep_primary_selection"] } },
+        ["C", "Escape"],
+      ],
+      [{ normal: { w: "delete_selection" } }, ["v", "w", "d"]],
+      [{ select: { w: "delete_selection" } }, ["v", "w", "w", "d"]],
+      [{ select: { esc: "delete_selection" } }, ["v", "e", "Escape", "w"]],
+      [{ normal: { Z: { l: "goto_line_end" } } }, ["Z", "l", "Escape", "j", "d"]],
+      [{ normal: { Z: { l: "delete_selection" } } }, ["Z", "3", "l", "l", "Escape"]],
+      [
+        { normal: { Z: { l: "insert_mode", a: "goto_line_end" } } },
+        ["Z", "l", "a", "h", "Escape", "a", "Escape", "d"],
+      ],
+      [
+        { normal: { "A-x": "goto_line_end", "C-u": "delete_selection" } },
+        ["Alt-x", "Ctrl-u"],
+      ],
+      [{ normal: { "S-tab": "goto_line_end", minus: "undo" } }, ["Shift-Tab", "d", "-"]],
+      [{ normal: { space: "goto_line_end", lt: "undo" } }, [" ", "d"]],
+      [escaping, ["i", "j", "k", "d"]],
+      [escaping, ["i", "x", "j", "x", "Escape"]],
+      [escaping, ["i", "j", "j", "k", "k", "Escape"]],
+      [escaping, ["i", "j", "Escape", "Escape", "d"]],
+      [escaping, ["i", "j", "Enter", "Escape"]],
+      [escaping, ["i", "j", "Backspace", "Escape"]],
+      [escaping, ["i", "j", "Ctrl-w", "Escape"]],
+      [escaping, ["i", "x", "j", "k", "w", "."]],
+      [escaping, ["i", "x", "j", "z", "Escape", "w", "."]],
+      [escaping, ["i", "x", "j", "k", "w", ".", "u"]],
+      [{ insert: { "A-d": "delete_word_backward" } }, ["A", " ", "a", "Alt-d", "Escape"]],
+      [{ insert: { "C-s": ["normal_mode", "undo"] } }, ["i", "x", "Ctrl-s", "l"]],
+      [
+        { insert: { "C-s": "goto_line_end_newline" } },
+        ["i", "x", "Ctrl-s", "y", "Escape"],
+      ],
+      [
+        { insert: { "C-s": ["delete_char_backward", "goto_line_start"] } },
+        ["i", "x", "y", "Ctrl-s", "z", "Escape", "u"],
+      ],
+      [{ insert: { "C-s": "select_line_below" } }, ["i", "x", "Ctrl-s", "Escape", "d"]],
+      [{ insert: { "C-s": "@ab<left>c" } }, ["i", "x", "Ctrl-s", "Escape", "u"]],
+      [
+        { insert: { "C-s": "delete_selection" } },
+        ["i", "x", "Ctrl-s", "y", "Escape", "u"],
+      ],
+      [{ insert: { "C-s": ":goto 2" } }, ["i", "x", "Ctrl-s", "y", "Escape"]],
+      [{ insert: { x: "normal_mode" } }, ["i", "a", "x", "l"]],
+      [
+        { insert: { esc: "goto_line_start", "C-s": "normal_mode" } },
+        ["i", "a", "Escape", "b", "Ctrl-s"],
+      ],
+      [
+        { normal: { X: ["insert_mode", "insert_newline", "insert_tab"] } },
+        ["X", "a", "Escape"],
+      ],
+      [{ normal: { X: "commit_undo_checkpoint" } }, ["X", "l"]],
+      [{ normal: { X: ["insert_mode", "delete_word_forward"] } }, ["3", "X", "Escape"]],
+      [
+        { normal: { X: ["insert_mode", "delete_char_forward"] } },
+        ["3", "X", "Escape", "u"],
+      ],
+      [{ normal: { X: ["insert_mode", "kill_to_line_end"] } }, ["X", "a", "Escape"]],
+      [
+        { normal: { X: ["search_next", "delete_selection"] } },
+        ["/", "t", "Enter", "2", "X"],
+      ],
+      [
+        { normal: { X: ["move_next_word_start", "save_selection"] } },
+        ["X", "j", "j", "Ctrl-o"],
+      ],
+      [{ normal: { X: "repeat_last_motion" } }, ["f", "e", "X"]],
+      [{ normal: { X: ["indent", "toggle_comments", "unindent"] } }, ["X", "u"]],
+      [{ normal: { X: ["earlier", "later"] } }, ["d", "d", "X"]],
+      [{ normal: { X: ["goto_line", "delete_selection"] } }, ["2", "X"]],
+      [{ normal: { X: ["match_brackets", "surround_add"] } }, ["e", "X", "(", "d"]],
+      [{ normal: { X: ["paste_after", "paste_after"] } }, ["y", "X", "u"]],
+    ] as [HelixConfig["keys"], string[]][]
+  ).map(
+    ([bindings, keys]): Fixture => ({
+      text: "one two three\n  four five\nsix (seven)\n",
+      start: [1, 2],
+      keys,
+      bindings,
+    }),
+  ),
+];
+
 const cases: Fixture[] = [
+  ...binding,
+  ...unbound,
   ...scrolling,
   ...following,
   ...inserting,
@@ -2041,6 +2335,26 @@ const browserKeys: Readonly<Record<string, string | undefined>> = {
   PageUp: Key.PageUp,
 };
 
+/** Writes a keymap as the tables of a TOML file. */
+function keyTables(keys: HelixKeyBindings, path: string): string {
+  const entries = Object.entries(keys).map(([key, value]) => [
+    JSON.stringify(key),
+    value,
+  ]);
+  const isTable = (value: unknown) => typeof value === "object" && !Array.isArray(value);
+  return [
+    `[${path}]`,
+    ...entries
+      .filter(([, value]) => !isTable(value))
+      .map(([key, value]) => `${key as string} = ${JSON.stringify(value)}`),
+    ...entries
+      .filter(([, value]) => isTable(value))
+      .map(([key, value]) =>
+        keyTables(value as HelixKeyBindings, `${path}.${key as string}`),
+      ),
+  ].join("\n");
+}
+
 function nativeResult(fixture: Fixture, executable?: string) {
   const cwd = mkdtempSync(join(tmpdir(), "helix-wasm-parity-"));
   try {
@@ -2056,7 +2370,8 @@ function nativeResult(fixture: Fixture, executable?: string) {
         (fixture.window?.scrolloff === undefined
           ? ""
           : `scrolloff = ${fixture.window.scrolloff}\n`) +
-        wrapping,
+        wrapping +
+        keyTables(fixture.bindings ?? {}, "keys"),
     );
     const prelude = fixture.window?.scrollAtCursorLine ? ["z", "t"] : [];
     const keys = [...prelude, ...fixture.keys].map(
@@ -2434,7 +2749,9 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
                     ? "register "
                     : shelling.includes(fixture)
                       ? "shell "
-                      : "";
+                      : fixture.bindings
+                        ? `keys ${JSON.stringify(fixture.bindings)} `
+                        : "";
     const language = fixture.window
       ? "viewport"
       : (fixture.language?.toUpperCase() ?? "text");
@@ -2455,19 +2772,21 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         }
       }
       await browser.execute(
-        (text, cursor, wrapWidth, language, scrolloff) =>
+        (text, cursor, wrapWidth, language, scrolloff, keys) =>
           window.helixWasmPoc.reset(
             text,
             cursor,
             wrapWidth ?? undefined,
             language ?? undefined,
             scrolloff ?? undefined,
+            keys ?? undefined,
           ),
         fixture.text,
         offset(fixture.text, fixture.start[0], fixture.start[1]),
         fixture.wrapWidth ?? null,
         fixture.language ?? null,
         fixture.window?.scrolloff ?? null,
+        fixture.bindings ?? null,
       );
 
       for (const editor of ["cm5", "cm6"] as const) {

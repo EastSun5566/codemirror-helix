@@ -79,7 +79,7 @@ pub(crate) fn parse_macro(text: &str) -> Result<Vec<String>, String> {
     keys.into_iter().map(parse_key).collect()
 }
 
-fn parse_key(key: &str) -> Result<String, String> {
+pub(crate) fn parse_key(key: &str) -> Result<String, String> {
     let mut tokens: Vec<_> = key.split('-').collect();
     let mut code = tokens.pop().unwrap_or_default().to_owned();
     if let Some((browser, _)) = NAMES.iter().find(|(_, name)| *name == code) {

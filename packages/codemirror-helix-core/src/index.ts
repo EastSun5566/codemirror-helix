@@ -22,6 +22,8 @@ export type {
   HelixExternalCommand,
   HelixMode,
   HelixHostCommand,
+  HelixKeyBindings,
+  HelixKeyCommand,
   HelixPromptRequest,
   HelixScrollCommand,
   HelixSelection,

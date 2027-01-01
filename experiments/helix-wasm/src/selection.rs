@@ -145,17 +145,18 @@ pub(crate) fn align_selections(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ContentRotation {
-    Forward,
-    Backward,
+pub(crate) enum ContentOrder {
+    RotateForward,
+    RotateBackward,
+    Reverse,
 }
 
 // Adapted from helix-term's reorder_selection_contents (MPL-2.0).
-// A count splits the selections into groups that rotate independently.
-pub(crate) fn rotate_selection_contents(
+// A count splits the selections into groups that change independently.
+pub(crate) fn reorder_selection_contents(
     doc: &Rope,
     selection: &Selection,
-    rotation: ContentRotation,
+    order: ContentOrder,
     count: Option<usize>,
 ) -> Transaction {
     let mut fragments: Vec<Tendril> = selection
@@ -164,9 +165,10 @@ pub(crate) fn rotate_selection_contents(
         .collect();
     let group = count.unwrap_or(fragments.len()).min(fragments.len());
     for chunk in fragments.chunks_mut(group) {
-        match rotation {
-            ContentRotation::Forward => chunk.rotate_right(1),
-            ContentRotation::Backward => chunk.rotate_left(1),
+        match order {
+            ContentOrder::RotateForward => chunk.rotate_right(1),
+            ContentOrder::RotateBackward => chunk.rotate_left(1),
+            ContentOrder::Reverse => chunk.reverse(),
         }
     }
     Transaction::change(

@@ -1,4 +1,5 @@
 mod commands;
+mod keys;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +13,7 @@ use helix_core::{
     comment,
     doc_formatter::TextFormat,
     graphemes,
-    history::{History, State, UndoKind},
+    history::{History, State},
     indent::{IndentStyle, auto_detect_indent_style, indent_level_for_line},
     line_ending::{auto_detect_line_ending, line_end_char_index, str_is_line_ending},
     movement::{self, Direction, Movement},
@@ -25,21 +26,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 
 use crate::jumps::JumpList;
+use crate::keymap::Keymap;
 use crate::macros::{parse_macro, write_key};
-use crate::navigation::{
-    CharacterMotion, RepeatableMotion, SyntaxSelectionMotion, jump_selection, jump_words,
-};
-use crate::selection::{
-    ContentRotation, align_selections, copy_selection_on_line, increment_selections,
-    rotate_selection_contents, search_pattern, trim_selections,
-};
+use crate::navigation::{CharacterMotion, RepeatableMotion, jump_selection, jump_words};
 use crate::view::View;
 
 type Registers = BTreeMap<String, Vec<String>>;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Mode {
+pub(crate) enum Mode {
     #[default]
     Normal,
     Select,
@@ -92,6 +88,8 @@ pub struct Init {
     jump_label_alphabet: Option<JumpAlphabet>,
     #[serde(default)]
     search: Search,
+    /// The `[keys]` section of an hx config.
+    keys: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +244,12 @@ enum Request {
     Key {
         key: String,
     },
+    /// Run a command as if a key was bound to it.
+    Command {
+        name: String,
+    },
+    /// Go on with the commands of a key after the host did its part.
+    Continue,
     /// Text that the browser pastes, which a terminal sends as a bracketed paste.
     Paste {
         text: String,
@@ -312,10 +316,18 @@ enum Effect {
         count: usize,
         args: Vec<String>,
     },
+    /// A command line that a key is bound to, with a command that only the host has.
+    Typed {
+        line: String,
+    },
+    /// Let the user type a command line.
+    CommandLine,
     Replay {
         register: String,
         keys: Vec<String>,
         count: usize,
+        /// The macro is bound to a key, which hx runs as if it was in register `@`.
+        bound: bool,
     },
 }
 
@@ -440,13 +452,27 @@ struct Frame {
 enum InsertEvent {
     Key(String),
     Typed(char),
-    Delete { before: usize, after: usize },
+    Delete {
+        before: usize,
+        after: usize,
+    },
+    /// The host ended Insert mode without a key.
+    Leave,
 }
 
-/// What `.` repeats: the key that entered Insert mode, and everything until it ended.
+/// What `.` repeats: the command that entered Insert mode, and everything until it ended.
 struct LastInsert {
-    command: String,
+    command: &'static str,
     events: Vec<InsertEvent>,
+}
+
+impl LastInsert {
+    fn new(command: &'static str) -> Self {
+        Self {
+            command,
+            events: Vec::new(),
+        }
+    }
 }
 
 struct PendingPrompt {
@@ -457,7 +483,6 @@ struct PendingPrompt {
 }
 
 enum MatchPrefix {
-    Start,
     Object(TextObject, usize),
     AddSurround,
     FindSurround {
@@ -470,25 +495,52 @@ enum MatchPrefix {
     },
 }
 
+/// A register that the next key chooses a copy of.
+struct CopySource {
+    register: String,
+    values: Vec<String>,
+}
+
+/// A command that takes the next key for itself, whatever it is bound to.
 enum PendingKey {
-    Bracket(Direction),
     Match(MatchPrefix),
-    Goto,
-    Space,
-    Window,
-    NewSplit,
-    View {
-        sticky: bool,
-    },
-    /// The debug menu, which stays open like `Z`.
-    Debug,
-    DebugSwitch,
     Find(CharacterMotion),
     Replace,
     Jump {
         words: Vec<Range>,
         first: Option<usize>,
+        extend: bool,
     },
+    Register,
+    InsertRegister,
+    CopyRegister(Option<CopySource>),
+}
+
+#[derive(Clone, Copy)]
+enum Scrolling {
+    /// The cursor only moves to stay inside the scroll margins.
+    Rows(usize),
+    /// A part of the height, with the cursor or not.
+    Height { divisor: usize, cursor: bool },
+}
+
+impl Scrolling {
+    const PAGE: Self = Self::Height {
+        divisor: 1,
+        cursor: false,
+    };
+    const HALF_PAGE: Self = Self::Height {
+        divisor: 2,
+        cursor: false,
+    };
+    const CURSOR_PAGE: Self = Self::Height {
+        divisor: 1,
+        cursor: true,
+    };
+    const CURSOR_HALF_PAGE: Self = Self::Height {
+        divisor: 2,
+        cursor: true,
+    };
 }
 
 enum CursorMotion {
@@ -499,8 +551,8 @@ enum CursorMotion {
 
 #[derive(Clone, Copy)]
 enum InsertDeletion {
-    Grapheme,
-    Word,
+    Graphemes(usize),
+    Words(usize),
     Line,
 }
 
@@ -538,9 +590,9 @@ pub struct Session {
     selection: Selection,
     mode: Mode,
     count: Option<usize>,
-    awaiting_register: bool,
-    /// `Ctrl-r` in Insert mode takes the next key as a register, in any mode.
-    awaiting_insertion: bool,
+    keymap: Keymap,
+    /// The commands of a key that wait for the host.
+    queue: Option<keys::Queue>,
     register: Option<String>,
     registers: Registers,
     history: History,
@@ -575,14 +627,16 @@ pub struct Session {
     format: TextFormat,
     auto_pairs: Option<AutoPairs>,
     last_insert: LastInsert,
-    /// All changes made so far by the `.` in progress, which is one step to undo.
-    replay: Option<Transaction>,
+    /// `.` is running.
+    repeating: bool,
+    /// All changes made so far by the commands in progress, which are one step to undo.
+    batch: Option<Transaction>,
     #[cfg(target_os = "wasi")]
     syntax: Option<crate::syntax::SyntaxSession>,
 }
 
 impl Session {
-    pub fn new(init: Init) -> Result<Self, &'static str> {
+    pub fn new(init: Init) -> Result<Self, String> {
         let doc = Rope::from_str(&init.text);
         let selection = decode_selection(&doc, init.selection)?;
         let defaults = LanguageDefaults::new(init.language.as_deref());
@@ -609,8 +663,8 @@ impl Session {
             selection,
             mode: init.mode,
             count: None,
-            awaiting_register: false,
-            awaiting_insertion: false,
+            keymap: Keymap::new(init.keys.as_ref())?,
+            queue: None,
             register: None,
             registers: init.registers,
             history: History::default(),
@@ -642,11 +696,9 @@ impl Session {
             requested_top: None,
             frame: None,
             format: TextFormat::default(),
-            last_insert: LastInsert {
-                command: "Escape".into(),
-                events: Vec::new(),
-            },
-            replay: None,
+            last_insert: LastInsert::new("normal_mode"),
+            repeating: false,
+            batch: None,
             #[cfg(target_os = "wasi")]
             syntax,
         };
@@ -687,16 +739,14 @@ impl Session {
                 Action::default()
             }
             Request::Reset => {
-                self.pending_reply = None;
+                self.drop_reply();
                 self.count = None;
                 self.register = None;
-                self.awaiting_register = false;
-                self.awaiting_insertion = false;
+                self.keymap.clear();
                 self.cancel_pending_key();
                 self.pending_prompt = None;
                 if self.mode == Mode::Insert {
-                    let event = InsertEvent::Key("Escape".into());
-                    self.last_insert.events.push(event);
+                    self.last_insert.events.push(InsertEvent::Leave);
                 }
                 Action {
                     changes: self.normal_mode(),
@@ -705,9 +755,11 @@ impl Session {
             }
             Request::Select { selection } => {
                 let selection = decode_selection(&self.doc, selection)?;
-                self.pending_reply = None;
+                self.drop_reply();
                 self.cancel_offset_preview();
-                self.awaiting_insertion = false;
+                if matches!(self.pending_key, Some(PendingKey::InsertRegister)) {
+                    self.pending_key = None;
+                }
                 self.selection = selection;
                 self.normalize();
                 Action::default()
@@ -731,7 +783,7 @@ impl Session {
                     });
                 }
                 let selection = decode_selection(&next, selection)?;
-                self.pending_reply = None;
+                self.drop_reply();
                 self.cancel_offset_preview();
                 if let Some(transaction) = transaction {
                     let transaction = if self.mode == Mode::Insert {
@@ -747,6 +799,8 @@ impl Session {
                 Action::default()
             }
             Request::Key { key } => self.press(&key, replayed, recorded),
+            Request::Command { name } => self.run_named(&name)?,
+            Request::Continue => self.run_queue(),
             Request::Record { key } => {
                 if recorded {
                     self.record_key(&key);
@@ -816,18 +870,11 @@ impl Session {
             "cursor": self.doc.char_to_utf16_cu(self.primary_cursor()),
             "recording": self.recording.as_ref().map(|recording| &recording.register),
             "awaitingKey": match self.pending_key {
-                Some(PendingKey::Goto) => Some("goto"),
-                Some(PendingKey::View { .. }) => Some("view"),
-                Some(PendingKey::Space | PendingKey::Debug | PendingKey::DebugSwitch) => {
-                    Some("space")
-                }
-                Some(PendingKey::Window | PendingKey::NewSplit) => Some("window"),
                 Some(PendingKey::Jump { .. }) => Some("jump"),
                 Some(_) => Some("target"),
-                None => {
-                    (self.awaiting_register || self.awaiting_insertion).then_some("target")
-                }
+                None => self.keymap.menu(),
             },
+            "more": self.queue.is_some() && self.pending_reply.is_none(),
             "action": action,
         }))
     }
@@ -875,8 +922,8 @@ impl Session {
             .cloned()
             .unwrap_or_else(|| self.selection.clone().map(transaction.changes()));
         self.normalize();
-        if let Some(replay) = self.replay.take() {
-            self.replay = Some(replay.compose(transaction.clone()));
+        if let Some(batch) = self.batch.take() {
+            self.batch = Some(batch.compose(transaction.clone()));
         }
         encode_edits(&before, transaction)
     }
@@ -889,7 +936,7 @@ impl Session {
         let changes = self.apply(&transaction);
         if !changes.is_empty() {
             let transaction = transaction.with_selection(self.selection.clone());
-            if self.mode == Mode::Insert || self.replay.is_some() {
+            if self.mode == Mode::Insert || self.batch.is_some() || self.pending_history.is_some() {
                 self.pending_history = Some(match self.pending_history.take() {
                     Some((start, previous)) => (start, previous.compose(transaction)),
                     None => (original, transaction),
@@ -924,10 +971,17 @@ impl Session {
         self.appending = false;
         self.mode = Mode::Normal;
         self.normalize();
-        if self.replay.is_none() {
+        if self.batch.is_none() {
             self.commit_history();
         }
         changes
+    }
+
+    fn exit_select_mode(&mut self) {
+        if self.mode == Mode::Select {
+            self.mode = Mode::Normal;
+        }
+        self.normalize();
     }
 
     fn commit_history(&mut self) {
@@ -977,7 +1031,7 @@ impl Session {
 
     fn insert(&mut self, after: bool) -> Vec<Edit> {
         self.mode = Mode::Insert;
-        self.appending = after;
+        self.appending |= after;
         if !after {
             self.selection = self
                 .selection
@@ -1037,7 +1091,6 @@ impl Session {
         })
         .with_selection(Selection::new(ranges, self.selection.primary_index()));
         self.mode = Mode::Insert;
-        self.appending = false;
         self.edit(transaction)
     }
 
@@ -1104,7 +1157,6 @@ impl Session {
         let transaction = Transaction::change(&self.doc, changes.into_iter())
             .with_selection(Selection::new(ranges, self.selection.primary_index()));
         self.mode = Mode::Insert;
-        self.appending = false;
         Ok(self.edit(transaction))
     }
 
@@ -1153,37 +1205,18 @@ impl Session {
         );
     }
 
-    // Adapted from helix-term::commands::insert::insert_char (MPL-2.0).
-    fn insert_char(&mut self, ch: char) -> Vec<Edit> {
-        let transaction = self
-            .auto_pairs
-            .as_ref()
-            .and_then(|pairs| auto_pairs::hook(&self.doc, &self.selection, ch, pairs))
-            .unwrap_or_else(|| {
-                let cursors = self.selection.clone().cursors(self.doc.slice(..));
-                Transaction::insert(&self.doc, &cursors, ch.to_string().into())
-            });
-        self.edit(transaction)
+    fn auto_pair(&self, ch: char) -> Option<Transaction> {
+        let pairs = self.auto_pairs.as_ref()?;
+        auto_pairs::hook(&self.doc, &self.selection, ch, pairs)
     }
 
-    fn press(&mut self, key: &str, replayed: bool, recorded: bool) -> Action {
-        self.prompt_text.clear();
-        let inserting = self.mode == Mode::Insert;
-        if !inserting && recorded {
-            self.record_key(key);
-        }
-        let mut action = self.key(key);
-        if inserting && replayed && !action.handled {
-            // There is no browser input that would type the character.
-            if let Some(ch) = key_character(key) {
-                action.handled = true;
-                action.changes = self.insert_char(ch);
-                self.last_insert.events.push(InsertEvent::Typed(ch));
-            }
-        } else if inserting && recorded && action.handled {
-            self.record_key(key);
-        }
-        action
+    // Adapted from helix-term::commands::insert::insert_char (MPL-2.0).
+    fn insert_char(&mut self, ch: char) -> Vec<Edit> {
+        let transaction = self.auto_pair(ch).unwrap_or_else(|| {
+            let cursors = self.selection.clone().cursors(self.doc.slice(..));
+            Transaction::insert(&self.doc, &cursors, ch.to_string().into())
+        });
+        self.edit(transaction)
     }
 
     fn record_key(&mut self, key: &str) {
@@ -1261,104 +1294,12 @@ impl Session {
                         register,
                         keys,
                         count,
+                        bound: false,
                     });
                 }
                 Err(error) => action.message = Some(format!("Invalid macro: {error}")),
             },
             _ => action.message = Some(format!("Register [{register}] empty")),
-        }
-        action
-    }
-
-    // Adapted from the repeat operator in helix-term::ui::editor (MPL-2.0). The first
-    // command runs without its count or register, and all repeats are one undo step.
-    fn repeat_insert(&mut self, count: usize) -> Action {
-        let before = self.doc.clone();
-        // hx keeps a selected register for the next command.
-        let register = self.register.take();
-        let mut sticky_view = self.pending_key.take();
-        let last = std::mem::replace(
-            &mut self.last_insert,
-            LastInsert {
-                command: String::new(),
-                events: Vec::new(),
-            },
-        );
-        self.replay = Some(Transaction::new(&self.doc));
-        let mut action = Action {
-            handled: true,
-            ..Action::default()
-        };
-        for _ in 0..count {
-            let entered = self.key(&last.command);
-            action.include(entered);
-            for event in &last.events {
-                let step = self.replay_event(event, &mut sticky_view);
-                action.include(step);
-            }
-        }
-        if let Some(replay) = self.replay.take() {
-            action.changes = encode_edits(&before, &replay);
-        }
-        if self.mode != Mode::Insert {
-            self.commit_history();
-        }
-        self.last_insert = last;
-        self.pending_key = sticky_view;
-        self.register = register;
-        action
-    }
-
-    fn replay_event(
-        &mut self,
-        event: &InsertEvent,
-        sticky_view: &mut Option<PendingKey>,
-    ) -> Action {
-        let mut action = Action::default();
-        let (key, typed) = match event {
-            InsertEvent::Key(key) => {
-                let mut chars = key.chars();
-                let typed = chars.next().filter(|_| chars.next().is_none());
-                (key.clone(), typed)
-            }
-            InsertEvent::Typed(ch) => (ch.to_string(), Some(*ch)),
-            &InsertEvent::Delete { before, after } => {
-                let text = self.doc.slice(..);
-                let transaction =
-                    Transaction::delete_by_selection(&self.doc, &self.selection, |range| {
-                        let cursor = range.cursor(text);
-                        let end = (cursor + after).min(text.len_chars());
-                        (cursor.saturating_sub(before), end)
-                    });
-                self.edit(transaction);
-                return action;
-            }
-        };
-        if key == "Escape" {
-            *sticky_view = None;
-            return self.key("Escape");
-        }
-        if sticky_view.is_some() {
-            // hx looks up repeated keys in the sticky view keys, not in Insert mode.
-            let key = if key == " " { "Space" } else { key.as_str() };
-            if matches!(key, "/" | "?" | "n" | "N") {
-                let mode = std::mem::replace(&mut self.mode, Mode::Normal);
-                action = self.key(key);
-                self.mode = mode;
-                return action;
-            }
-            if is_view_key(key) {
-                self.view_key(key, 1, &mut action);
-                return action;
-            }
-        } else {
-            action = self.insert_key(&key);
-            if action.handled {
-                return action;
-            }
-        }
-        if let Some(ch) = typed {
-            self.insert_char(ch);
         }
         action
     }
@@ -1381,7 +1322,8 @@ impl Session {
         if smart && self.config.smart_tab.enable && !indenting {
             #[cfg(target_os = "wasi")]
             if self.syntax.is_some()
-                && let Some(motion) = SyntaxSelectionMotion::from_key("Alt-e", false)
+                && let Some(motion) =
+                    crate::navigation::SyntaxSelectionMotion::from_command("move_parent_node_end")
             {
                 self.apply_motion(RepeatableMotion::SyntaxSelection(motion), 1, action);
             }
@@ -1390,72 +1332,6 @@ impl Session {
         let cursors = self.selection.clone().cursors(text);
         let indent = self.indent_style.as_str().into();
         action.changes = self.edit(Transaction::insert(&self.doc, &cursors, indent));
-    }
-
-    // Adapted from helix-term's insert keymap (MPL-2.0). The browser enters other
-    // text, so that input methods and mobile keyboards keep working.
-    fn insert_key(&mut self, key: &str) -> Action {
-        let mut action = Action {
-            handled: true,
-            ..Action::default()
-        };
-        action.changes = match key {
-            "Enter" | "Ctrl-j" => self.insert_newline(),
-            "Backspace" | "Shift-Backspace" | "Ctrl-h" => {
-                self.delete_in_insert(Direction::Backward, InsertDeletion::Grapheme)
-            }
-            "Delete" | "Ctrl-d" => {
-                self.delete_in_insert(Direction::Forward, InsertDeletion::Grapheme)
-            }
-            "Ctrl-w" | "Alt-Backspace" => {
-                self.delete_in_insert(Direction::Backward, InsertDeletion::Word)
-            }
-            "Alt-d" | "Alt-Delete" => {
-                self.delete_in_insert(Direction::Forward, InsertDeletion::Word)
-            }
-            "Ctrl-u" => self.delete_in_insert(Direction::Backward, InsertDeletion::Line),
-            "Ctrl-k" => self.delete_in_insert(Direction::Forward, InsertDeletion::Line),
-            _ => {
-                match key {
-                    "Tab" | "Shift-Tab" => self.insert_tab(key == "Tab", &mut action),
-                    "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
-                        self.arrow_key(key, 1);
-                        self.normalize();
-                    }
-                    "Home" => self.goto_key("h", None),
-                    "End" => {
-                        let text = self.doc.slice(..);
-                        self.selection = self.selection.clone().transform(|range| {
-                            let end = line_end_char_index(&text, range.cursor_line(text));
-                            range.put_cursor(text, end, false)
-                        });
-                    }
-                    "PageUp" | "PageDown" => self.view_key(key, 1, &mut action),
-                    "Ctrl-s" => self.commit_history(),
-                    "Ctrl-r" => self.awaiting_insertion = true,
-                    "Ctrl-x" => {
-                        // As in hx, `.` does not ask for completions again.
-                        if self.replay.is_none() {
-                            action.effect = Some(host_command("completion", None));
-                        }
-                    }
-                    _ => {
-                        let mut chars = key.chars();
-                        let typed = chars.next().filter(|_| chars.next().is_none());
-                        let Some(pair) =
-                            typed.zip(self.auto_pairs.as_ref()).and_then(|(ch, pairs)| {
-                                auto_pairs::hook(&self.doc, &self.selection, ch, pairs)
-                            })
-                        else {
-                            return Action::default();
-                        };
-                        action.changes = self.edit(pair);
-                    }
-                }
-                return action;
-            }
-        };
-        action
     }
 
     // Adapted from helix-term::commands::insert::insert_newline (MPL-2.0).
@@ -1520,17 +1396,16 @@ impl Session {
     }
 
     // Adapted from helix-term::commands::insert::delete_char_backward (MPL-2.0).
-    fn backspace_range(&self, text: RopeSlice, range: &Range) -> (usize, usize) {
+    fn backspace_range(&self, text: RopeSlice, range: &Range, count: usize) -> (usize, usize) {
         let cursor = range.cursor(text);
         if cursor == 0 {
             return (0, 0);
         }
-        let previous = graphemes::prev_grapheme_boundary(text, cursor);
         let line_start = text.line_to_char(range.cursor_line(text));
         let prefix = text.slice(line_start..cursor);
         if line_start < cursor && prefix.chars().all(|ch| matches!(ch, ' ' | '\t')) {
             if text.char(cursor - 1) == '\t' {
-                return (previous, cursor);
+                return (graphemes::prev_grapheme_boundary(text, cursor), cursor);
             }
             let width: usize = prefix
                 .chars()
@@ -1550,11 +1425,12 @@ impl Session {
                 .get_char(cursor)
                 .is_some_and(|next| self.is_pair(text.char(cursor - 1), next));
         let end = if paired {
-            graphemes::next_grapheme_boundary(text, cursor)
+            graphemes::nth_next_grapheme_boundary(text, cursor, count)
         } else {
             cursor
         };
-        (previous, end)
+        let start = graphemes::nth_prev_grapheme_boundary(text, cursor, count);
+        (start, end)
     }
 
     // Adapted from helix-term's insert-mode character, word and line deletion (MPL-2.0).
@@ -1568,8 +1444,12 @@ impl Session {
                 let cursor = range.cursor(text);
                 if forward {
                     let end = match unit {
-                        InsertDeletion::Grapheme => graphemes::next_grapheme_boundary(text, cursor),
-                        InsertDeletion::Word => movement::move_next_word_end(text, *range, 1).to(),
+                        InsertDeletion::Graphemes(count) => {
+                            graphemes::nth_next_grapheme_boundary(text, cursor, count)
+                        }
+                        InsertDeletion::Words(count) => {
+                            movement::move_next_word_end(text, *range, count).to()
+                        }
                         InsertDeletion::Line => {
                             let line = range.cursor_line(text);
                             let end = line_end_char_index(&text, line);
@@ -1589,10 +1469,10 @@ impl Session {
                     return (cursor, end);
                 }
                 match unit {
-                    InsertDeletion::Grapheme => self.backspace_range(text, range),
+                    InsertDeletion::Graphemes(count) => self.backspace_range(text, range, count),
                     InsertDeletion::Line => (kill_line_start(text, range), cursor),
-                    InsertDeletion::Word => {
-                        let start = movement::move_prev_word_start(text, *range, 1).from();
+                    InsertDeletion::Words(count) => {
+                        let start = movement::move_prev_word_start(text, *range, count).from();
                         let mut removed = Range::new(start, cursor);
                         // Exclude the block cursor from the deletion unless it is at EOF.
                         if removed.to() == range.to() && range.to() != text.len_chars() {
@@ -1657,605 +1537,6 @@ impl Session {
         self.indent_style.as_str().repeat(levels)
     }
 
-    fn key(&mut self, key: &str) -> Action {
-        let inserting = self.mode == Mode::Insert;
-        // As in hx, `.` repeats `Ctrl-r` without its register, and the next key names one.
-        let names_register = self.awaiting_insertion;
-        let action = self.run_key(key);
-        if action.handled && self.replay.is_none() && !names_register {
-            if inserting {
-                self.last_insert.events.push(InsertEvent::Key(key.into()));
-            } else if self.mode == Mode::Insert {
-                self.last_insert = LastInsert {
-                    command: key.into(),
-                    events: Vec::new(),
-                };
-            }
-        }
-        action
-    }
-
-    fn run_key(&mut self, key: &str) -> Action {
-        let key_value = unmodified_key(key);
-        if matches!(
-            key_value,
-            "Shift" | "Control" | "Alt" | "Meta" | "AltGraph" | "Dead" | "Process"
-        ) {
-            return Action::default();
-        }
-        if self.mode != Mode::Insert || key == "Escape" {
-            self.pending_reply = None;
-        }
-        let mut action = Action {
-            handled: true,
-            ..Action::default()
-        };
-        if self.replay.is_none() && std::mem::take(&mut self.awaiting_insertion) {
-            if let Some(register) = register_name(key_value) {
-                return self.paste_register(register, PasteAt::Cursor, 1, self.mode);
-            }
-            return action;
-        }
-        if key == "Escape" {
-            // Leaving sticky keys also runs the usual Escape.
-            if matches!(
-                self.pending_key,
-                Some(PendingKey::View { sticky: true } | PendingKey::Debug)
-            ) {
-                self.pending_key = None;
-            }
-            if self.pending_key.is_some() {
-                if matches!(self.pending_key, Some(PendingKey::DebugSwitch)) {
-                    self.pending_key = Some(PendingKey::Debug);
-                } else {
-                    self.cancel_pending_key();
-                }
-                self.count = None;
-                self.register = None;
-                return action;
-            }
-            action.changes = self.normal_mode();
-            self.count = None;
-            self.awaiting_register = false;
-            self.register = None;
-            self.pending_prompt = None;
-            return action;
-        }
-        if self.mode == Mode::Insert {
-            return self.insert_key(key);
-        }
-        if key == "."
-            && !self.awaiting_register
-            && matches!(
-                self.pending_key,
-                None | Some(PendingKey::View { sticky: true })
-            )
-        {
-            let count = self.count.take().unwrap_or(1);
-            return self.repeat_insert(count);
-        }
-        if !self.awaiting_register
-            && matches!(
-                self.pending_key,
-                None | Some(
-                    PendingKey::Bracket(_)
-                        | PendingKey::Goto
-                        | PendingKey::Space
-                        | PendingKey::Window
-                        | PendingKey::NewSplit
-                        | PendingKey::View { .. }
-                        | PendingKey::Debug
-                        | PendingKey::DebugSwitch
-                        | PendingKey::Match(MatchPrefix::Start)
-                )
-            )
-            && self.read_count(key)
-        {
-            return action;
-        }
-        if let Some(pending) = self.pending_key.take() {
-            match pending {
-                PendingKey::Bracket(direction) => {
-                    let count = self.count.take().unwrap_or(1);
-                    let forward = direction == Direction::Forward;
-                    match key {
-                        "d" | "g" => {
-                            let motion = RepeatableMotion::Host {
-                                name: match (key, forward) {
-                                    ("d", true) => "goto_next_diag",
-                                    ("d", false) => "goto_prev_diag",
-                                    (_, true) => "goto_next_change",
-                                    (_, false) => "goto_prev_change",
-                                },
-                                // hx ignores the count for diagnostics.
-                                count: if key == "d" { 1 } else { count },
-                            };
-                            self.apply_motion(motion, 1, &mut action);
-                        }
-                        "D" | "G" => {
-                            let name = match (key, forward) {
-                                ("D", true) => "goto_last_diag",
-                                ("D", false) => "goto_first_diag",
-                                (_, true) => "goto_last_change",
-                                (_, false) => "goto_first_change",
-                            };
-                            action.effect = Some(host_command(name, None));
-                        }
-                        "p" => self.apply_motion(
-                            RepeatableMotion::Paragraph { direction, count },
-                            1,
-                            &mut action,
-                        ),
-                        "Space" => match self.add_blank_lines(direction, count) {
-                            Ok(changes) => action.changes = changes,
-                            Err(message) => action.message = Some(message.into()),
-                        },
-                        _ => {
-                            if let Some(object) = key_character(key).and_then(syntax_object_name) {
-                                self.apply_motion(
-                                    RepeatableMotion::Syntax {
-                                        object,
-                                        direction,
-                                        count,
-                                    },
-                                    1,
-                                    &mut action,
-                                );
-                            }
-                        }
-                    }
-                }
-                PendingKey::Match(prefix) => {
-                    self.match_command(prefix, key, key_value, &mut action)
-                }
-                PendingKey::Goto => {
-                    let count = self.count.take();
-                    if matches!(key, "t" | "c" | "b" | "w") {
-                        self.goto_window(key, count.unwrap_or(1), &mut action);
-                    } else if let Some(name) = goto_host_command(key) {
-                        action.effect = Some(host_command(name, count));
-                    } else {
-                        self.goto_key(key, count);
-                    }
-                }
-                PendingKey::Space => action = self.space_key(key),
-                PendingKey::Window if key == "n" => {
-                    self.pending_key = Some(PendingKey::NewSplit);
-                }
-                PendingKey::Window | PendingKey::NewSplit => {
-                    let count = self.count.take();
-                    self.register = None;
-                    let name = if matches!(pending, PendingKey::Window) {
-                        window_command(key)
-                    } else {
-                        new_split_command(key)
-                    };
-                    action.effect = name.map(|name| host_command(name, count));
-                }
-                PendingKey::View { sticky } => {
-                    if matches!(key, "/" | "?" | "n" | "N") {
-                        action = self.key(key);
-                    } else {
-                        let count = self.count.take().unwrap_or(1);
-                        self.view_key(key, count, &mut action);
-                    }
-                    if sticky {
-                        self.pending_key = Some(PendingKey::View { sticky });
-                    }
-                }
-                PendingKey::Debug | PendingKey::DebugSwitch => {
-                    let count = self.count.take();
-                    self.register = None;
-                    let switching = matches!(pending, PendingKey::DebugSwitch);
-                    self.pending_key = Some(if !switching && key == "s" {
-                        PendingKey::DebugSwitch
-                    } else {
-                        PendingKey::Debug
-                    });
-                    action.effect =
-                        debug_command(key, switching).map(|name| host_command(name, count));
-                }
-                PendingKey::Find(motion) => self.finish_find(motion, key_value, &mut action),
-                PendingKey::Replace => action.changes = self.replace_character(key_value),
-                PendingKey::Jump { words, first } => self.jump_key(key, words, first),
-            }
-            self.normalize();
-            return action;
-        }
-        if self.awaiting_register {
-            self.awaiting_register = false;
-            self.register = register_name(key_value);
-            return action;
-        }
-        if key == "\"" {
-            self.awaiting_register = true;
-            // hx runs this as a command of its own, which uses up a count before it.
-            self.count = None;
-            self.register = None;
-            return action;
-        }
-        let count_prefix = self.count.take();
-        let count = count_prefix.unwrap_or(1);
-        let explicit_register = self.register.take();
-        let register = explicit_register
-            .clone()
-            .unwrap_or_else(|| self.default_register());
-        let motion: Option<fn(RopeSlice, Range, usize) -> Range> = match key {
-            "w" => Some(movement::move_next_word_start),
-            "b" => Some(movement::move_prev_word_start),
-            "e" => Some(movement::move_next_word_end),
-            "W" => Some(movement::move_next_long_word_start),
-            "B" => Some(movement::move_prev_long_word_start),
-            "E" => Some(movement::move_next_long_word_end),
-            _ => None,
-        };
-        if let Some(motion) = motion {
-            let text = self.doc.slice(..);
-            self.selection = self.selection.clone().transform(|range| {
-                let word = motion(text, range, count);
-                if self.mode == Mode::Select {
-                    range.put_cursor(text, word.cursor(text), true)
-                } else {
-                    word
-                }
-            });
-            self.normalize();
-            return action;
-        }
-        if let Some(motion) = SyntaxSelectionMotion::from_key(key, self.mode == Mode::Select) {
-            self.apply_motion(RepeatableMotion::SyntaxSelection(motion), 1, &mut action);
-            return action;
-        }
-        match key {
-            "h" | "l" | "j" | "k" | "ArrowLeft" | "ArrowRight" | "ArrowDown" | "ArrowUp" => {
-                self.arrow_key(key, count);
-            }
-            "g" => {
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::Goto);
-            }
-            "Space" | "Ctrl-w" => {
-                self.count = count_prefix;
-                self.register = explicit_register;
-                self.pending_key = Some(if key == "Space" {
-                    PendingKey::Space
-                } else {
-                    PendingKey::Window
-                });
-            }
-            "z" | "Z" => {
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::View { sticky: key == "Z" });
-            }
-            "Ctrl-b" | "PageUp" | "Ctrl-f" | "PageDown" | "Ctrl-u" | "Ctrl-d" => {
-                self.view_key(key, count, &mut action);
-            }
-            "[" | "]" => {
-                let direction = if key == "]" {
-                    Direction::Forward
-                } else {
-                    Direction::Backward
-                };
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::Bracket(direction));
-            }
-            "G" => {
-                if let Some(line) = count_prefix {
-                    self.jumps.push(self.selection.clone());
-                    self.goto_line(line - 1, false);
-                }
-            }
-            "Ctrl-s" => {
-                self.jumps.push(self.selection.clone());
-                action.message = Some("Selection saved to jumplist".into());
-            }
-            "Ctrl-o" | "Ctrl-i" | "Tab" => {
-                let jump = if key == "Ctrl-o" {
-                    self.jumps.backward(&self.selection, count)
-                } else {
-                    self.jumps.forward(count)
-                };
-                if let Some(selection) = jump.cloned() {
-                    self.selection = selection;
-                    self.normalize();
-                    self.center_hidden_cursor();
-                }
-            }
-            "Q" => self.record_macro(explicit_register, &mut action),
-            "q" => {
-                let register = explicit_register.unwrap_or_else(|| "@".into());
-                if matches!(register.as_str(), "+" | "*") {
-                    return self.read_clipboard(register, ClipboardEdit::Replay, count);
-                }
-                let values = self.read_register(&register);
-                return self.replay_macro(register, &values, count);
-            }
-            "Home" => self.goto_key("h", None),
-            "End" => self.goto_key("l", None),
-            "f" | "t" | "F" | "T" => {
-                self.pending_key = Some(PendingKey::Find(CharacterMotion::new(
-                    key,
-                    self.mode == Mode::Select,
-                    count,
-                )));
-            }
-            "Alt-." => {
-                if let Some(motion) = self.last_motion {
-                    self.apply_motion(motion, count, &mut action);
-                }
-            }
-            "%" => self.selection = Selection::single(0, self.doc.len_chars()),
-            "x" | "X" | "Alt-x" => self.select_lines(key, count),
-            "J" | "Alt-J" => action.changes = self.join_lines(key == "Alt-J"),
-            ">" | "<" => self.change_indent(key == ">", count, &mut action),
-            ";" => self.selection = self.selection.clone().cursors(self.doc.slice(..)),
-            "Alt-;" => self.selection = self.selection.clone().transform(|range| range.flip()),
-            "Alt-:" => {
-                self.selection = self
-                    .selection
-                    .clone()
-                    .transform(|range| range.with_direction(Direction::Forward));
-            }
-            "Alt--" => self.selection = self.selection.clone().merge_ranges(),
-            "Alt-_" => self.selection = self.selection.clone().merge_consecutive_ranges(),
-            "_" => self.selection = trim_selections(self.doc.slice(..), &self.selection),
-            "C" | "Alt-C" => {
-                let direction = if key == "C" {
-                    Direction::Forward
-                } else {
-                    Direction::Backward
-                };
-                self.selection = copy_selection_on_line(
-                    self.doc.slice(..),
-                    &self.selection,
-                    direction,
-                    count,
-                    self.tab_width,
-                );
-            }
-            "&" => match align_selections(&self.doc, &self.selection, self.tab_width) {
-                Ok(transaction) => {
-                    action.changes = self.edit(transaction);
-                    self.mode = Mode::Normal;
-                }
-                Err(message) => action.message = Some(message.into()),
-            },
-            "Alt-(" | "Alt-)" => {
-                let rotation = if key == "Alt-)" {
-                    ContentRotation::Forward
-                } else {
-                    ContentRotation::Backward
-                };
-                let transaction =
-                    rotate_selection_contents(&self.doc, &self.selection, rotation, count_prefix);
-                action.changes = self.edit(transaction);
-            }
-            "Alt-s" => {
-                self.selection =
-                    helix_core::selection::split_on_newline(self.doc.slice(..), &self.selection)
-            }
-            "," => {
-                let range = self.selection.primary();
-                self.selection = Selection::single(range.anchor, range.head);
-            }
-            "Alt-," => {
-                if self.selection.len() == 1 {
-                    action.message = Some("no selections remaining".into());
-                } else {
-                    self.selection = self
-                        .selection
-                        .clone()
-                        .remove(self.selection.primary_index());
-                }
-            }
-            "(" | ")" => {
-                let len = self.selection.len();
-                let shift = if key == ")" {
-                    count % len
-                } else {
-                    len.saturating_sub(count) % len
-                };
-                self.selection
-                    .set_primary_index((self.selection.primary_index() + shift) % len);
-            }
-            "v" => {
-                if self.mode == Mode::Select {
-                    self.mode = Mode::Normal;
-                } else {
-                    // Selections at the end of the document are also one character wide.
-                    let text = self.doc.slice(..);
-                    self.selection = self.selection.clone().transform(|range| {
-                        if range.is_empty() && range.head == text.len_chars() {
-                            let start = graphemes::prev_grapheme_boundary(text, range.anchor);
-                            Range::new(start, range.head)
-                        } else {
-                            range
-                        }
-                    });
-                    self.mode = Mode::Select;
-                }
-            }
-            "i" | "a" => action.changes = self.insert(key == "a"),
-            "r" => self.pending_key = Some(PendingKey::Replace),
-            "R" => return self.replace_with_yanked(register, count),
-            "~" | "`" | "Alt-`" => action.changes = self.change_case(key),
-            "I" | "A" => action.changes = self.insert_at_line_boundary(key == "A"),
-            "o" | "O" => match self.open_line(key == "O", count, true) {
-                Ok(changes) => action.changes = changes,
-                Err(message) => action.message = Some(message.into()),
-            },
-            "m" => {
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::Match(MatchPrefix::Start));
-            }
-            "Ctrl-c" => action.changes = self.toggle_comments("c"),
-            "*" | "Alt-*" => {
-                let register = explicit_register.unwrap_or_else(|| "/".into());
-                let pattern = search_pattern(self.doc.slice(..), &self.selection, key == "*");
-                action.message = Some(format!("register '{register}' set to '{pattern}'"));
-                if register != "_" {
-                    self.push_register(&register, pattern);
-                    action.registers_changed = true;
-                }
-                self.last_search_register = register;
-            }
-            "Ctrl-a" | "Ctrl-x" => {
-                let sign = if key == "Ctrl-a" { 1 } else { -1 };
-                let amount = sign * i64::try_from(count).unwrap_or(i64::MAX);
-                // The # register adds one more step for each following selection.
-                let step = if explicit_register.as_deref() == Some("#") {
-                    sign
-                } else {
-                    0
-                };
-                if let Some(transaction) =
-                    increment_selections(&self.doc, &self.selection, amount, step)
-                {
-                    action.changes = self.edit(transaction);
-                    self.mode = Mode::Normal;
-                }
-            }
-            "/" | "?" | "s" | "S" | "K" | "Alt-K" => {
-                let kind = match key {
-                    "/" => PromptKind::Search,
-                    "?" => PromptKind::BackwardSearch,
-                    "s" => PromptKind::SelectionSearch,
-                    "K" => PromptKind::KeepSelections,
-                    "Alt-K" => PromptKind::RemoveSelections,
-                    _ => PromptKind::SplitSelection,
-                };
-                let register = explicit_register.unwrap_or_else(|| "/".into());
-                // Only searches choose the register that n and N read.
-                if matches!(kind, PromptKind::Search | PromptKind::BackwardSearch) {
-                    self.last_search_register = register.clone();
-                }
-                let history = self.read_register(&register);
-                self.pending_prompt = Some(PendingPrompt {
-                    kind,
-                    selection: self.selection.clone(),
-                    top: self.frame.as_ref().map(|frame| frame.top),
-                    register,
-                });
-                action.effect = Some(Effect::Prompt { kind, history });
-            }
-            "|" | "Alt-|" | "!" | "Alt-!" | "$" => {
-                let kind = match key {
-                    "|" => PromptKind::Pipe,
-                    "Alt-|" => PromptKind::PipeTo,
-                    "!" => PromptKind::InsertOutput,
-                    "Alt-!" => PromptKind::AppendOutput,
-                    _ => PromptKind::KeepPipe,
-                };
-                let register = "|".to_owned();
-                let history = self.read_register(&register);
-                self.pending_prompt = Some(PendingPrompt {
-                    kind,
-                    selection: self.selection.clone(),
-                    top: None,
-                    register,
-                });
-                action.effect = Some(Effect::Prompt { kind, history });
-            }
-            "=" => {
-                if self.selection.len() == 1 {
-                    action.effect = Some(host_command("format_selections", None));
-                } else {
-                    let message = "format_selections only supports a single selection for now";
-                    action.message = Some(message.into());
-                }
-            }
-            "n" | "N" => {
-                let search_register = explicit_register
-                    .as_ref()
-                    .unwrap_or(&self.last_search_register);
-                if let Some(query) = self
-                    .registers
-                    .get(search_register)
-                    .and_then(|values| values.first())
-                {
-                    if let Some(regex) = self.config.search.regex(query) {
-                        for _ in 0..count {
-                            match self.find_match(&regex, key == "N", self.mode == Mode::Select) {
-                                Ok(false) => (),
-                                Ok(true) => {
-                                    action.message = Some("Wrapped around document".into());
-                                }
-                                Err(error) => {
-                                    action.message = None;
-                                    action.error = Some(error.into());
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        action.error = Some(format!("Invalid regex: {query}"));
-                    }
-                }
-            }
-            "y" | "d" | "c" | "Alt-d" | "Alt-c" => {
-                if !key.starts_with("Alt-") {
-                    if key == "y" {
-                        action.message = Some(self.yank_message(&register));
-                    }
-                    action.registers_changed = register != "_";
-                    action.effect = self.yank(register);
-                }
-                let changing = matches!(key, "c" | "Alt-c");
-                if key != "y" {
-                    let transaction =
-                        Transaction::delete_by_selection(&self.doc, &self.selection, |r| {
-                            (r.from(), r.to())
-                        });
-                    let before = self.doc.clone();
-                    let whole_lines = changing && selects_whole_lines(&before, &self.selection);
-                    if changing {
-                        self.mode = Mode::Insert;
-                    }
-                    action.changes = self.edit(transaction);
-                    if changing {
-                        self.appending = false;
-                    }
-                    if whole_lines {
-                        if let Err(message) = self.open_line(true, count, false) {
-                            action.message = Some(message.into());
-                        }
-                        if self.replay.is_none()
-                            && let Some((_, transaction)) = &self.pending_history
-                        {
-                            action.changes = encode_edits(&before, transaction);
-                        }
-                    }
-                }
-                if !changing {
-                    self.normal_mode();
-                }
-            }
-            "p" | "P" => {
-                let at = if key == "p" {
-                    PasteAt::After
-                } else {
-                    PasteAt::Before
-                };
-                return self.paste_yanked(register, at, count);
-            }
-            "u" => self.travel_history(true, count, &mut action, |history| {
-                history.undo().cloned().into_iter().collect()
-            }),
-            "U" => self.travel_history(false, count, &mut action, |history| {
-                history.redo().cloned().into_iter().collect()
-            }),
-            "Alt-u" => self.travel_history(true, count, &mut action, |history| {
-                history.earlier(UndoKind::Steps(1))
-            }),
-            "Alt-U" => self.travel_history(false, count, &mut action, |history| {
-                history.later(UndoKind::Steps(1))
-            }),
-            _ => return Action::default(),
-        }
-        self.normalize();
-        action
-    }
-
     // u and U follow the current undo branch; Alt-u and Alt-U visit every revision
     // in the order it was made.
     fn travel_history(
@@ -2265,10 +1546,19 @@ impl Session {
         action: &mut Action,
         step: impl Fn(&mut History) -> Vec<Transaction>,
     ) {
+        // As in hx, unfinished changes are a step of their own, and leave nothing to redo.
+        if backward {
+            self.commit_history();
+        }
+        let blocked = self.pending_history.is_some();
         let before = self.doc.clone();
         let mut batch: Option<Transaction> = None;
         for _ in 0..count {
-            let transactions = step(&mut self.history);
+            let transactions = if blocked {
+                Vec::new()
+            } else {
+                step(&mut self.history)
+            };
             if transactions.is_empty() {
                 action.message = Some(
                     if backward {
@@ -2297,41 +1587,14 @@ impl Session {
         }
     }
 
-    fn read_count(&mut self, key: &str) -> bool {
-        let [digit @ b'0'..=b'9'] = key.as_bytes() else {
-            return false;
-        };
-        if *digit == b'0' && self.count.is_none() {
-            return false;
-        }
-        let count = self
-            .count
-            .unwrap_or_default()
-            .saturating_mul(10)
-            .saturating_add(usize::from(digit - b'0'));
-        // hx ignores digits that would make the count larger than this.
-        if count <= 100_000_000 {
-            self.count = Some(count);
-        }
-        true
-    }
-
-    fn arrow_key(&mut self, key: &str, count: usize) {
-        let direction = if matches!(key, "l" | "j" | "ArrowRight" | "ArrowDown") {
-            Direction::Forward
-        } else {
-            Direction::Backward
-        };
-        let motion = if matches!(key, "j" | "k" | "ArrowDown" | "ArrowUp") {
-            CursorMotion::VisualLine
-        } else {
-            CursorMotion::Horizontal
-        };
-        self.move_cursor(motion, direction, count);
-    }
-
-    fn move_cursor(&mut self, motion: CursorMotion, direction: Direction, count: usize) {
-        let behavior = if self.mode == Mode::Select {
+    fn move_cursor(
+        &mut self,
+        motion: CursorMotion,
+        direction: Direction,
+        count: usize,
+        extend: bool,
+    ) {
+        let behavior = if extend {
             Movement::Extend
         } else {
             Movement::Move
@@ -2352,61 +1615,6 @@ impl Session {
                 &mut Default::default(),
             )
         });
-    }
-
-    // Adapted from helix-term's goto commands (MPL-2.0).
-    fn goto_key(&mut self, key: &str, count: Option<usize>) {
-        let extend = self.mode == Mode::Select;
-        let count = count.unwrap_or(1);
-        match key {
-            "g" | "e" => {
-                self.jumps.push(self.selection.clone());
-                self.goto_line(if key == "g" { count - 1 } else { usize::MAX }, extend);
-            }
-            "." => {
-                if let Some(pos) = self.history.last_edit_pos() {
-                    let text = self.doc.slice(..);
-                    self.selection = self
-                        .selection
-                        .clone()
-                        .transform(|range| range.put_cursor(text, pos, extend));
-                }
-            }
-            "j" | "k" => self.move_cursor(
-                CursorMotion::LogicalLine,
-                if key == "j" {
-                    Direction::Forward
-                } else {
-                    Direction::Backward
-                },
-                count,
-            ),
-            "h" | "l" | "s" | "|" => {
-                let text = self.doc.slice(..);
-                self.selection = self.selection.clone().transform(|range| {
-                    let line = range.cursor_line(text);
-                    let start = text.line_to_char(line);
-                    let pos = match key {
-                        "h" => start,
-                        "l" => graphemes::prev_grapheme_boundary(
-                            text,
-                            line_end_char_index(&text, line),
-                        )
-                        .max(start),
-                        "s" => {
-                            let Some(indent) = text.line(line).first_non_whitespace_char() else {
-                                return range;
-                            };
-                            start + indent
-                        }
-                        _ => graphemes::nth_next_grapheme_boundary(text, start, count - 1)
-                            .min(line_end_char_index(&text, line)),
-                    };
-                    range.put_cursor(text, pos, extend)
-                });
-            }
-            _ => (),
-        }
     }
 
     fn cancel_pending_key(&mut self) {
@@ -2549,47 +1757,49 @@ impl Session {
         }
     }
 
-    // Adapted from helix-term's page, scroll and align_view commands (MPL-2.0).
-    fn view_key(&mut self, key: &str, count: usize, action: &mut Action) {
-        if key == "m" {
-            if !self.format.soft_wrap {
-                let half = usize::from(self.format.viewport_width) / 2;
-                action.scroll = Some(Scroll {
-                    top: None,
-                    left: Some(self.cursor_column().saturating_sub(half)),
-                });
-            }
-            return;
-        }
-        let Some((top, height)) = self
-            .frame
+    /// The top of the view and how many rows it shows.
+    fn shown_rows(&self) -> Option<(usize, usize)> {
+        self.frame
             .as_ref()
             .map(|frame| (frame.top, frame.window.height))
-        else {
+    }
+
+    // Adapted from helix-term's align_view_middle (MPL-2.0).
+    fn align_column(&self, action: &mut Action) {
+        if !self.format.soft_wrap {
+            let half = usize::from(self.format.viewport_width) / 2;
+            action.scroll = Some(Scroll {
+                top: None,
+                left: Some(self.cursor_column().saturating_sub(half)),
+            });
+        }
+    }
+
+    // Adapted from helix-term's align_view commands (MPL-2.0).
+    fn align_view(&mut self, command: &str) {
+        let Some((_, height)) = self.shown_rows() else {
             return;
         };
         let view = self.view(height);
         let last_row = view.height - 1;
-        let align = match key {
-            "z" | "c" => Some(last_row / 2),
-            "t" => Some(0),
-            "b" => Some(last_row),
-            _ => None,
+        let above = match command {
+            "align_view_top" => 0,
+            "align_view_center" => last_row / 2,
+            _ => last_row,
         };
-        if let Some(above) = align {
-            let top = view.row_start(self.primary_cursor(), -(above as isize));
-            self.scroll_to(top);
+        let top = view.row_start(self.primary_cursor(), -(above as isize));
+        self.scroll_to(top);
+    }
+
+    // Adapted from helix-term's page and scroll commands (MPL-2.0).
+    fn scroll_view(&mut self, direction: Direction, scrolling: Scrolling) {
+        let Some((top, height)) = self.shown_rows() else {
             return;
-        }
-        let half = view.height / 2;
-        let (direction, rows, cursor_follows) = match key {
-            "k" | "ArrowUp" => (Direction::Backward, count, false),
-            "j" | "ArrowDown" => (Direction::Forward, count, false),
-            "Ctrl-b" | "PageUp" => (Direction::Backward, view.height, false),
-            "Ctrl-f" | "PageDown" => (Direction::Forward, view.height, false),
-            "Ctrl-u" | "Backspace" => (Direction::Backward, half, true),
-            "Ctrl-d" | "Space" => (Direction::Forward, half, true),
-            _ => return,
+        };
+        let view = self.view(height);
+        let (rows, cursor_follows) = match scrolling {
+            Scrolling::Rows(rows) => (rows, false),
+            Scrolling::Height { divisor, cursor } => (view.height / divisor, cursor),
         };
         let mut selection = self.selection.clone();
         let top = view.scroll(
@@ -2607,61 +1817,64 @@ impl Session {
 
     // Adapted from helix-term's goto_window (MPL-2.0). The host measures its
     // visible rows, including wrapped rows and the current scroll position.
-    fn goto_window(&mut self, key: &str, count: usize, action: &mut Action) {
+    fn goto_window(&mut self, command: &str, count: usize) {
         let Some(window) = self.frame.as_ref().map(|frame| &frame.window) else {
             return;
         };
         let last = window.rows.len() - 1;
-        let text = self.doc.slice(..);
-        if key == "w" {
-            let Ok(first) = char_offset(&self.doc, window.rows[0]) else {
-                return;
-            };
-            let alphabet = &self.config.jump_label_alphabet.0;
-            let limit = alphabet.len().pow(2);
-            let words = jump_words(text, self.selection.primary(), first, window.height, limit);
-            if words.is_empty() {
-                return;
-            }
-            let labels = words
-                .iter()
-                .enumerate()
-                .map(|(i, word)| {
-                    let at = self.doc.char_to_utf16_cu(word.from());
-                    let label = [alphabet[i / alphabet.len()], alphabet[i % alphabet.len()]]
-                        .into_iter()
-                        .collect();
-                    (at, JumpLabel { at, label })
-                })
-                .collect::<BTreeMap<_, _>>()
-                .into_values()
-                .collect();
-            self.pending_key = Some(PendingKey::Jump { words, first: None });
-            action.effect = Some(Effect::JumpLabels { labels });
-            return;
-        }
         let margin = self
             .config
             .scrolloff
             .min(window.height.saturating_sub(1) / 2);
         let inset = margin.saturating_add(count - 1);
-        let row = match key {
-            "t" => inset,
-            "b" => last.saturating_sub(inset),
+        let row = match command {
+            "goto_window_top" => inset,
+            "goto_window_bottom" => last.saturating_sub(inset),
             _ => last / 2,
         }
         .max(margin)
         .min(last.saturating_sub(margin));
         if let Ok(pos) = char_offset(&self.doc, window.rows[row]) {
-            let extend = self.mode == Mode::Select;
-            self.selection = self
-                .selection
-                .clone()
-                .transform(|range| range.put_cursor(text, pos, extend));
+            self.put_cursors(pos, self.mode == Mode::Select);
         }
     }
 
-    fn jump_key(&mut self, key: &str, words: Vec<Range>, first: Option<usize>) {
+    fn show_jump_labels(&mut self, extend: bool, action: &mut Action) {
+        let Some(window) = self.frame.as_ref().map(|frame| &frame.window) else {
+            return;
+        };
+        let Ok(first) = char_offset(&self.doc, window.rows[0]) else {
+            return;
+        };
+        let text = self.doc.slice(..);
+        let alphabet = &self.config.jump_label_alphabet.0;
+        let limit = alphabet.len().pow(2);
+        let words = jump_words(text, self.selection.primary(), first, window.height, limit);
+        if words.is_empty() {
+            return;
+        }
+        let labels = words
+            .iter()
+            .enumerate()
+            .map(|(i, word)| {
+                let at = self.doc.char_to_utf16_cu(word.from());
+                let label = [alphabet[i / alphabet.len()], alphabet[i % alphabet.len()]]
+                    .into_iter()
+                    .collect();
+                (at, JumpLabel { at, label })
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect();
+        self.pending_key = Some(PendingKey::Jump {
+            words,
+            first: None,
+            extend,
+        });
+        action.effect = Some(Effect::JumpLabels { labels });
+    }
+
+    fn jump_key(&mut self, key: &str, words: Vec<Range>, first: Option<usize>, extend: bool) {
         let alphabet = &self.config.jump_label_alphabet.0;
         let Some(index) =
             key_character(key).and_then(|ch| alphabet.iter().position(|&label| label == ch))
@@ -2670,8 +1883,7 @@ impl Session {
         };
         if let Some(first) = first {
             if let Some(&target) = words.get(first + index) {
-                self.selection =
-                    jump_selection(target, self.selection.primary(), self.mode == Mode::Select);
+                self.selection = jump_selection(target, self.selection.primary(), extend);
             }
         } else {
             let first = index * alphabet.len();
@@ -2679,9 +1891,18 @@ impl Session {
                 self.pending_key = Some(PendingKey::Jump {
                     words,
                     first: Some(first),
+                    extend,
                 });
             }
         }
+    }
+
+    fn put_cursors(&mut self, pos: usize, extend: bool) {
+        let text = self.doc.slice(..);
+        self.selection = self
+            .selection
+            .clone()
+            .transform(|range| range.put_cursor(text, pos, extend));
     }
 
     fn goto_line(&mut self, line: usize, extend: bool) {
@@ -2766,16 +1987,16 @@ impl Session {
         let transaction = self
             .replacement_transaction(|text| Some(text.graphemes().map(|_| replacement).collect()));
         let changes = self.edit(transaction);
-        self.normal_mode();
+        self.exit_select_mode();
         changes
     }
 
     // Adapted from helix-term's switch_case_impl and case converters (MPL-2.0).
-    fn change_case(&mut self, key: &str) -> Vec<Edit> {
+    fn change_case(&mut self, command: &str) -> Vec<Edit> {
         let transaction = self.replacement_transaction(|text| {
-            let replacement: Tendril = match key {
-                "`" => text.chunks().map(str::to_lowercase).collect(),
-                "Alt-`" => text.chunks().map(str::to_uppercase).collect(),
+            let replacement: Tendril = match command {
+                "switch_to_lowercase" => text.chunks().map(str::to_lowercase).collect(),
+                "switch_to_uppercase" => text.chunks().map(str::to_uppercase).collect(),
                 _ => {
                     let mut converted = String::new();
                     for ch in text.chars() {
@@ -2793,7 +2014,7 @@ impl Session {
             Some(replacement)
         });
         let changes = self.edit(transaction);
-        self.normal_mode();
+        self.exit_select_mode();
         changes
     }
 
@@ -2903,35 +2124,84 @@ impl Session {
             )
         };
         action.changes = self.edit(transaction);
-        self.mode = Mode::Normal;
+        self.exit_select_mode();
     }
 
-    // Adapted from helix-term's extend_line_below and line bounds commands (MPL-2.0).
-    fn select_lines(&mut self, key: &str, count: usize) {
+    // Adapted from helix-term's extend_line_impl (MPL-2.0).
+    fn extend_lines(&mut self, above: bool, count: usize) {
         let text = self.doc.slice(..);
         let line_start = |line: usize| text.line_to_char(line.min(text.len_lines()));
         self.selection = self.selection.clone().transform(|range| {
             let (first, last) = range.line_range(text);
-            let mut start = line_start(first);
-            let mut end = line_start(last + 1);
-            match key {
-                "x" => {
-                    let complete = range.from() == start && range.to() == end;
-                    let extra = if complete { count } else { count - 1 };
-                    return Range::new(start, line_start((last + 1).saturating_add(extra)));
-                }
-                "Alt-x" => {
-                    if first == last {
-                        return range;
-                    }
-                    if start != range.from() {
-                        start = line_start(first + 1);
-                    }
-                    if end != range.to() {
-                        end = line_start(last);
-                    }
-                }
-                _ => {}
+            let (start, end) = (line_start(first), line_start(last + 1));
+            let complete = range.from() == start && range.to() == end;
+            let extra = if complete { count } else { count - 1 };
+            if above {
+                Range::new(end, line_start(first.saturating_sub(extra)))
+            } else {
+                Range::new(start, line_start((last + 1).saturating_add(extra)))
+            }
+        });
+    }
+
+    // Adapted from helix-term's select_line_impl (MPL-2.0).
+    fn select_lines(&mut self, above: bool, mut count: usize) {
+        let text = self.doc.slice(..);
+        let after = |line: usize, count: usize| line.saturating_add(count).min(text.len_lines());
+        self.selection = self.selection.clone().transform(|range| {
+            let (first, last) = range.line_range(text);
+            // Selecting the whole lines is the first step, which hx only takes off once
+            // more for each later selection.
+            if range.from() != text.line_to_char(first)
+                || range.to() != text.line_to_char(after(last, 1))
+            {
+                count = count.saturating_sub(1);
+            }
+            let forward = range.direction() == Direction::Forward;
+            let (anchor, moving) = if forward {
+                (first, last)
+            } else {
+                (last, first)
+            };
+            let head = if above {
+                moving.saturating_sub(count)
+            } else {
+                after(moving, count)
+            };
+            let backward = if anchor == head { above } else { anchor > head };
+            if backward {
+                Range::new(text.line_to_char(after(anchor, 1)), text.line_to_char(head))
+            } else {
+                Range::new(text.line_to_char(anchor), text.line_to_char(after(head, 1)))
+            }
+        });
+    }
+
+    // Adapted from helix-term's extend_to_line_bounds (MPL-2.0).
+    fn extend_to_line_bounds(&mut self) {
+        let text = self.doc.slice(..);
+        self.selection = self.selection.clone().transform(|range| {
+            let (first, last) = range.line_range(text);
+            let end = text.line_to_char((last + 1).min(text.len_lines()));
+            Range::new(text.line_to_char(first), end).with_direction(range.direction())
+        });
+    }
+
+    // Adapted from helix-term's shrink_to_line_bounds (MPL-2.0).
+    fn shrink_to_line_bounds(&mut self) {
+        let text = self.doc.slice(..);
+        self.selection = self.selection.clone().transform(|range| {
+            let (first, last) = range.line_range(text);
+            if first == last {
+                return range;
+            }
+            let mut start = text.line_to_char(first);
+            let mut end = text.line_to_char((last + 1).min(text.len_lines()));
+            if start != range.from() {
+                start = text.line_to_char(first + 1);
+            }
+            if end != range.to() {
+                end = text.line_to_char(last);
             }
             Range::new(start, end).with_direction(range.direction())
         });
@@ -3000,8 +2270,29 @@ impl Session {
         self.edit(transaction)
     }
 
-    // Adapted from helix-term::commands::select_textobject and match_brackets (MPL-2.0).
-    fn match_command(
+    // Adapted from helix-term::commands::match_brackets (MPL-2.0).
+    fn match_brackets(&mut self) {
+        let text = self.doc.slice(..);
+        #[cfg(target_os = "wasi")]
+        let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
+        let extend = self.mode == Mode::Select;
+        self.selection = self.selection.clone().transform(|range| {
+            let pos = range.cursor(text);
+            #[cfg(target_os = "wasi")]
+            let matched = match syntax {
+                Some(syntax) => {
+                    helix_core::match_brackets::find_matching_bracket_fuzzy(syntax, text, pos)
+                }
+                None => helix_core::match_brackets::find_matching_bracket_plaintext(text, pos),
+            };
+            #[cfg(not(target_os = "wasi"))]
+            let matched = helix_core::match_brackets::find_matching_bracket_plaintext(text, pos);
+            matched.map_or(range, |pos| range.put_cursor(text, pos, extend))
+        });
+    }
+
+    // Adapted from helix-term::commands::select_textobject (MPL-2.0).
+    fn finish_match(
         &mut self,
         prefix: MatchPrefix,
         key: &str,
@@ -3012,56 +2303,6 @@ impl Session {
         #[cfg(target_os = "wasi")]
         let syntax = self.syntax.as_ref().map(crate::syntax::SyntaxSession::tree);
         match prefix {
-            MatchPrefix::Start => {
-                let count = self.count.take().unwrap_or(1);
-                match key {
-                    "i" => {
-                        self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
-                            TextObject::Inside,
-                            count,
-                        )))
-                    }
-                    "a" => {
-                        self.pending_key = Some(PendingKey::Match(MatchPrefix::Object(
-                            TextObject::Around,
-                            count,
-                        )))
-                    }
-                    "s" => self.pending_key = Some(PendingKey::Match(MatchPrefix::AddSurround)),
-                    "r" | "d" => {
-                        self.pending_key = Some(PendingKey::Match(MatchPrefix::FindSurround {
-                            count,
-                            replace: key == "r",
-                        }));
-                    }
-                    "m" => {
-                        let extend = self.mode == Mode::Select;
-                        self.selection = self.selection.clone().transform(|range| {
-                            let pos = range.cursor(text);
-                            #[cfg(target_os = "wasi")]
-                            let matched = match syntax {
-                                Some(syntax) => {
-                                    helix_core::match_brackets::find_matching_bracket_fuzzy(
-                                        syntax, text, pos,
-                                    )
-                                }
-                                None => {
-                                    helix_core::match_brackets::find_matching_bracket_plaintext(
-                                        text, pos,
-                                    )
-                                }
-                            };
-                            #[cfg(not(target_os = "wasi"))]
-                            let matched =
-                                helix_core::match_brackets::find_matching_bracket_plaintext(
-                                    text, pos,
-                                );
-                            matched.map_or(range, |pos| range.put_cursor(text, pos, extend))
-                        });
-                    }
-                    _ => action.handled = false,
-                }
-            }
             MatchPrefix::AddSurround => action.changes = self.add_surround(key_value),
             MatchPrefix::FindSurround { count, replace } => {
                 self.find_surround(key_value, count, replace, action);
@@ -3147,7 +2388,7 @@ impl Session {
         let transaction = Transaction::change(&self.doc, changes.into_iter())
             .with_selection(Selection::new(ranges, self.selection.primary_index()));
         let changes = self.edit(transaction);
-        self.normal_mode();
+        self.exit_select_mode();
         changes
     }
 
@@ -3188,7 +2429,7 @@ impl Session {
                 positions.into_iter().map(|pos| (pos, pos + 1, None)),
             );
             action.changes = self.edit(transaction);
-            self.normal_mode();
+            self.exit_select_mode();
         }
     }
 
@@ -3206,7 +2447,7 @@ impl Session {
                 .map(|(pos, ch)| (pos, pos + 1, Some(ch.to_string().into()))),
         );
         let changes = self.edit(transaction);
-        self.normal_mode();
+        self.exit_select_mode();
         changes
     }
 
@@ -3481,15 +2722,11 @@ impl Session {
         Ok(action)
     }
 
-    fn yank(&mut self, register: String) -> Option<Effect> {
+    /// Saves a register, and returns what the host has to do about it.
+    fn store(&mut self, register: String, values: Vec<String>) -> Option<Effect> {
         if register == "_" {
             return None;
         }
-        let values: Vec<_> = self
-            .selection
-            .fragments(self.doc.slice(..))
-            .map(|value| value.into_owned())
-            .collect();
         let effect = matches!(register.as_str(), "+" | "*").then(|| Effect::WriteClipboard {
             text: values.join("\n"),
         });
@@ -3497,15 +2734,26 @@ impl Session {
         effect
     }
 
-    fn yank_message(&self, register: &str) -> String {
-        let count = self.selection.len();
-        let plural = if count == 1 { "" } else { "s" };
-        format!("yanked {count} selection{plural} to register {register}")
+    /// Writes a register and reports it, unless hx cannot write it.
+    fn write_register(
+        &mut self,
+        register: String,
+        values: Vec<String>,
+        message: String,
+        action: &mut Action,
+    ) {
+        if matches!(register.as_str(), "#" | "." | "%") {
+            action.error = Some(format!("Register {register} does not support writing"));
+            return;
+        }
+        action.registers_changed = register != "_";
+        action.effect = self.store(register, values);
+        action.message = Some(message);
     }
 
     fn paste_yanked(&mut self, register: String, at: PasteAt, count: usize) -> Action {
         let mode = self.mode;
-        self.normal_mode();
+        self.exit_select_mode();
         self.paste_register(register, at, count, mode)
     }
 
@@ -3539,7 +2787,7 @@ impl Session {
     }
 
     fn replace_with_yanked(&mut self, register: String, count: usize) -> Action {
-        self.normal_mode();
+        self.exit_select_mode();
         if matches!(register.as_str(), "+" | "*") {
             return self.read_clipboard(register, ClipboardEdit::Replace, count);
         }
@@ -3547,68 +2795,9 @@ impl Session {
         self.replace_from_register(&values, count)
     }
 
-    // Adapted from helix-term's space keymap and clipboard commands (MPL-2.0).
-    fn space_key(&mut self, key: &str) -> Action {
-        let count_prefix = self.count.take();
-        let count = count_prefix.unwrap_or(1);
-        let register = self.register.take();
-        let clipboard = || "+".to_owned();
-        let mut action = Action {
-            handled: true,
-            ..Action::default()
-        };
-        match key {
-            "y" => {
-                action.message = Some(self.yank_message("+"));
-                action.registers_changed = true;
-                action.effect = self.yank(clipboard());
-                self.normal_mode();
-            }
-            "Y" => {
-                let range = self.selection.primary();
-                let text = range.fragment(self.doc.slice(..)).into_owned();
-                self.registers.insert(clipboard(), vec![text.clone()]);
-                action.message = Some("yanked primary selection to register +".into());
-                action.registers_changed = true;
-                action.effect = Some(Effect::WriteClipboard { text });
-                self.normal_mode();
-            }
-            "p" => return self.paste_yanked(clipboard(), PasteAt::After, count),
-            "P" => return self.paste_yanked(clipboard(), PasteAt::Before, count),
-            "R" => return self.replace_with_yanked(clipboard(), count),
-            "c" | "C" | "Alt-c" => action.changes = self.toggle_comments(key),
-            "/" => {
-                let register = register.unwrap_or_else(|| "/".into());
-                let kind = PromptKind::GlobalSearch;
-                self.last_search_register = register.clone();
-                let history = self.read_register(&register);
-                self.pending_prompt = Some(PendingPrompt {
-                    kind,
-                    selection: self.selection.clone(),
-                    top: None,
-                    register,
-                });
-                action.effect = Some(Effect::Prompt { kind, history });
-            }
-            "w" => {
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::Window);
-            }
-            "G" => {
-                self.count = count_prefix;
-                self.pending_key = Some(PendingKey::Debug);
-            }
-            _ => {
-                action.effect =
-                    space_host_command(key).map(|name| host_command(name, count_prefix));
-            }
-        }
-        action
-    }
-
     // Adapted from helix-term::commands::{toggle_comments, toggle_line_comments,
     // toggle_block_comments} (MPL-2.0).
-    fn toggle_comments(&mut self, key: &str) -> Vec<Edit> {
+    fn toggle_comments(&mut self, command: &str) -> Vec<Edit> {
         let (doc, selection) = (&self.doc, &self.selection);
         let line = self.line_comment.as_deref();
         let default_tokens = [BlockCommentToken::default()];
@@ -3616,14 +2805,14 @@ impl Session {
         let block = self.block_comments.as_deref().unwrap_or(&default_tokens);
         let text = doc.slice(..);
         let lines = || comment::split_lines_of_selection(text, selection);
-        let transaction = match key {
-            "Alt-c" if line.is_none() && has_block => {
+        let transaction = match command {
+            "toggle_line_comments" if line.is_none() && has_block => {
                 comment::toggle_block_comments(doc, &lines(), block)
             }
-            "C" if line.is_none() || has_block => {
+            "toggle_block_comments" if line.is_none() || has_block => {
                 comment::toggle_block_comments(doc, selection, block)
             }
-            "c" if line.is_none() || has_block => {
+            "toggle_comments" if line.is_none() || has_block => {
                 let lines = lines();
                 let (lines_commented, line_changes) =
                     comment::find_block_comments(block, text, &lines);
@@ -3645,7 +2834,7 @@ impl Session {
             _ => comment::toggle_line_comments(doc, selection, line),
         };
         let changes = self.edit(transaction);
-        self.normal_mode();
+        self.exit_select_mode();
         changes
     }
 
@@ -3659,6 +2848,13 @@ impl Session {
             handled: true,
             effect: Some(Effect::ReadClipboard { token }),
             ..Action::default()
+        }
+    }
+
+    /// Goes on without the reply of the host, and without the commands after it.
+    fn drop_reply(&mut self) {
+        if self.pending_reply.take().is_some() && self.queue.take().is_some() {
+            self.commit_history();
         }
     }
 
@@ -3685,7 +2881,9 @@ impl Session {
             PasteAt::Cursor
         };
         self.commit_history();
-        self.awaiting_insertion = false;
+        if matches!(self.pending_key, Some(PendingKey::InsertRegister)) {
+            self.pending_key = None;
+        }
         let action = self.paste(&[text], at, count, mode);
         self.commit_history();
         if mode == Mode::Select {
@@ -3761,9 +2959,8 @@ impl Session {
             ));
         }
         action.changes = self.edit(transaction);
-        if mode == Mode::Insert {
-            self.commit_history();
-        }
+        // hx ends the step to undo here, even within a sequence of commands.
+        self.commit_history();
         action
     }
 }
@@ -3820,120 +3017,6 @@ fn host_command(name: &'static str, count: Option<usize>) -> Effect {
         count: count.unwrap_or(1),
         args: Vec::new(),
     }
-}
-
-// The key tables below follow helix-term::keymap::default (MPL-2.0).
-fn space_host_command(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "f" => "file_picker",
-        "F" => "file_picker_in_current_directory",
-        "e" => "file_explorer",
-        "E" => "file_explorer_in_current_buffer_directory",
-        "b" => "buffer_picker",
-        "j" => "jumplist_picker",
-        "s" => "symbol_picker",
-        "S" => "workspace_symbol_picker",
-        "d" => "diagnostics_picker",
-        "D" => "workspace_diagnostics_picker",
-        "g" => "changed_file_picker",
-        "a" => "code_action",
-        "'" => "last_picker",
-        "k" => "hover",
-        "r" => "rename_symbol",
-        "h" => "select_references_to_symbol_under_cursor",
-        "?" => "command_palette",
-        _ => return None,
-    })
-}
-
-fn goto_host_command(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "f" => "goto_file",
-        "d" => "goto_definition",
-        "D" => "goto_declaration",
-        "y" => "goto_type_definition",
-        "r" => "goto_reference",
-        "i" => "goto_implementation",
-        "a" => "goto_last_accessed_file",
-        "m" => "goto_last_modified_file",
-        "n" => "goto_next_buffer",
-        "p" => "goto_previous_buffer",
-        _ => return None,
-    })
-}
-
-fn window_command(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "w" | "Ctrl-w" => "rotate_view",
-        "s" | "Ctrl-s" => "hsplit",
-        "v" | "Ctrl-v" => "vsplit",
-        "t" | "Ctrl-t" => "transpose_view",
-        "f" => "goto_file_hsplit",
-        "F" => "goto_file_vsplit",
-        "q" | "Ctrl-q" => "wclose",
-        "o" | "Ctrl-o" => "wonly",
-        "h" | "Ctrl-h" | "ArrowLeft" => "jump_view_left",
-        "j" | "Ctrl-j" | "ArrowDown" => "jump_view_down",
-        "k" | "Ctrl-k" | "ArrowUp" => "jump_view_up",
-        "l" | "Ctrl-l" | "ArrowRight" => "jump_view_right",
-        "H" => "swap_view_left",
-        "J" => "swap_view_down",
-        "K" => "swap_view_up",
-        "L" => "swap_view_right",
-        _ => return None,
-    })
-}
-
-fn new_split_command(key: &str) -> Option<&'static str> {
-    match key {
-        "s" | "Ctrl-s" => Some("hsplit_new"),
-        "v" | "Ctrl-v" => Some("vsplit_new"),
-        _ => None,
-    }
-}
-
-fn debug_command(key: &str, switching: bool) -> Option<&'static str> {
-    Some(match (key, switching) {
-        ("t", true) => "dap_switch_thread",
-        ("f", true) => "dap_switch_stack_frame",
-        ("l", false) => "dap_launch",
-        ("r", false) => "dap_restart",
-        ("b", false) => "dap_toggle_breakpoint",
-        ("c", false) => "dap_continue",
-        ("h", false) => "dap_pause",
-        ("i", false) => "dap_step_in",
-        ("o", false) => "dap_step_out",
-        ("n", false) => "dap_next",
-        ("v", false) => "dap_variables",
-        ("t", false) => "dap_terminate",
-        ("Ctrl-c", false) => "dap_edit_condition",
-        ("Ctrl-l", false) => "dap_edit_log",
-        ("e", false) => "dap_enable_exceptions",
-        ("E", false) => "dap_disable_exceptions",
-        _ => return None,
-    })
-}
-
-fn is_view_key(key: &str) -> bool {
-    matches!(
-        key,
-        "z" | "c"
-            | "t"
-            | "b"
-            | "m"
-            | "k"
-            | "j"
-            | "ArrowUp"
-            | "ArrowDown"
-            | "Ctrl-b"
-            | "PageUp"
-            | "Ctrl-f"
-            | "PageDown"
-            | "Ctrl-u"
-            | "Backspace"
-            | "Ctrl-d"
-            | "Space"
-    )
 }
 
 fn encode_edits(doc: &Rope, transaction: &Transaction) -> Vec<Edit> {

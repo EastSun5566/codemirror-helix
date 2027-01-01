@@ -1,4 +1,5 @@
 mod jumps;
+mod keymap;
 mod macros;
 mod navigation;
 mod selection;
@@ -37,7 +38,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn receive(&mut self, message: Message) -> Result<Value, &'static str> {
+    fn receive(&mut self, message: Message) -> Result<Value, String> {
         match message {
             Message::Open { init } => {
                 let session = Session::new(init)?;
@@ -56,7 +57,8 @@ impl Runtime {
                 .sessions
                 .get_mut(&id)
                 .ok_or("Helix session has been closed")?
-                .receive(request),
+                .receive(request)
+                .map_err(String::from),
             Message::Commands => Ok(json!(session::COMMANDS)),
         }
     }
@@ -80,7 +82,7 @@ pub extern "C" fn input_buffer(length: usize) -> *mut u8 {
 pub extern "C" fn run_request() -> *const u8 {
     let result = INPUT
         .with_borrow(|input| serde_json::from_slice(input))
-        .map_err(|_| "Invalid Helix request")
+        .map_err(|_| "Invalid Helix request".to_owned())
         .and_then(|message| RUNTIME.with_borrow_mut(|runtime| runtime.receive(message)));
     OUTPUT.with_borrow_mut(|output| {
         *output = match result {

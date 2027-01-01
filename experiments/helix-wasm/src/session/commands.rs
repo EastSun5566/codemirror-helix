@@ -80,7 +80,8 @@ pub const COMMANDS: &[TypableCommand] = &[
         signature: ONE_OPTIONAL,
         run: |session, args, action| {
             let register = session.default_register();
-            session.yank_joined(args, &register, action)
+            session.yank_joined(register, args.first(), action);
+            Ok(())
         },
     },
     TypableCommand {
@@ -88,28 +89,40 @@ pub const COMMANDS: &[TypableCommand] = &[
         aliases: &[],
         help: "Yank main selection into system clipboard.",
         signature: NO_ARGUMENTS,
-        run: |session, _, action| session.yank_primary("+", action),
+        run: |session, _, action| {
+            session.yank_primary("+", action);
+            Ok(())
+        },
     },
     TypableCommand {
         name: "clipboard-yank-join",
         aliases: &[],
         help: "Yank joined selections into system clipboard. A separator can be provided as first argument. Default value is newline.",
         signature: ONE_OPTIONAL,
-        run: |session, args, action| session.yank_joined(args, "+", action),
+        run: |session, args, action| {
+            session.yank_joined("+".into(), args.first(), action);
+            Ok(())
+        },
     },
     TypableCommand {
         name: "primary-clipboard-yank",
         aliases: &[],
         help: "Yank main selection into system primary clipboard.",
         signature: NO_ARGUMENTS,
-        run: |session, _, action| session.yank_primary("*", action),
+        run: |session, _, action| {
+            session.yank_primary("*", action);
+            Ok(())
+        },
     },
     TypableCommand {
         name: "primary-clipboard-yank-join",
         aliases: &[],
         help: "Yank joined selections into system primary clipboard. A separator can be provided as first argument. Default value is newline.",
         signature: ONE_OPTIONAL,
-        run: |session, args, action| session.yank_joined(args, "*", action),
+        run: |session, args, action| {
+            session.yank_joined("*".into(), args.first(), action);
+            Ok(())
+        },
     },
     TypableCommand {
         name: "clipboard-paste-after",
@@ -503,39 +516,13 @@ impl Session {
         Ok(())
     }
 
-    fn write_register(
+    pub(super) fn yank_joined(
         &mut self,
-        register: &str,
-        value: String,
-        status: String,
+        register: String,
+        separator: Option<&str>,
         action: &mut Action,
     ) {
-        match register {
-            "#" | "." | "%" => {
-                action.error = Some(format!("Register {register} does not support writing"));
-                return;
-            }
-            "+" | "*" => {
-                action.effect = Some(Effect::WriteClipboard {
-                    text: value.clone(),
-                });
-            }
-            _ => (),
-        }
-        action.message = Some(status);
-        if register != "_" {
-            self.registers.insert(register.into(), vec![value]);
-            action.registers_changed = true;
-        }
-    }
-
-    fn yank_joined(
-        &mut self,
-        args: &Args,
-        register: &str,
-        action: &mut Action,
-    ) -> Result<(), String> {
-        let separator = args.first().unwrap_or(self.line_ending.as_str());
+        let separator = separator.unwrap_or(self.line_ending.as_str());
         let mut joined = String::new();
         for fragment in self.selection.fragments(self.doc.slice(..)) {
             if !joined.is_empty() {
@@ -546,15 +533,13 @@ impl Session {
         let count = self.selection.len();
         let plural = if count == 1 { "" } else { "s" };
         let status = format!("joined and yanked {count} selection{plural} to register {register}");
-        self.write_register(register, joined, status, action);
-        Ok(())
+        self.write_register(register, vec![joined], status, action);
     }
 
-    fn yank_primary(&mut self, register: &str, action: &mut Action) -> Result<(), String> {
+    pub(super) fn yank_primary(&mut self, register: &str, action: &mut Action) {
         let text = self.selection.primary().fragment(self.doc.slice(..)).into();
         let status = format!("yanked primary selection to register {register}");
-        self.write_register(register, text, status, action);
-        Ok(())
+        self.write_register(register.into(), vec![text], status, action);
     }
 
     fn paste_clipboard(

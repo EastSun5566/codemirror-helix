@@ -69,6 +69,29 @@ debugger, such as `Space f`, `gd`, `]d`, `]g`, `=`, `Ctrl-w v` or `Space G`, cal
 [external command](../../packages/codemirror-helix-core/src/types.ts) with the same name
 as in hx (`file_picker`, `goto_definition`, `goto_next_buffer`, `vsplit`). Without one
 they show an error. In Insert mode, `Ctrl-x` calls `completion`.
+`config.keys` changes the keys as [in hx](https://docs.helix-editor.com/25.07/remapping.html),
+with the same key names, on top of the default keys:
+
+```js
+config: {
+  keys: {
+    normal: {
+      "C-s": ":write", // a command line, for Helix or the external command with that name
+      ret: ["open_below", "normal_mode"], // several commands, which are one step to undo
+      "A-x": "@x<A-d>", // the keys of a macro
+      g: { a: "code_action" }, // added to the `g` menu
+    },
+    insert: { j: { k: "normal_mode" } },
+  },
+},
+```
+
+Every [static command](https://docs.helix-editor.com/25.07/commands.html) of hx has its name
+here, also those without a default key, such as `extend_line_above`. Those on files or a
+language server call the external command. `copy_between_registers` copies the text that
+Helix last wrote to or read from the clipboard, because browsers only read it
+asynchronously. A key or command that does not exist throws an
+error when the editor opens. The `commands` option still binds keys to JavaScript functions.
 `|`, `Alt-|`, `!`, `Alt-!` and `$` prompt for a shell command, as in hx. A browser has no
 shell, so the `shell` option runs it: `shell: (command, input) => output`, which can return
 a promise and throws if the command fails. Unlike in hx, a key pressed before the command

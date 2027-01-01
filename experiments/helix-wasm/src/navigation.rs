@@ -43,26 +43,22 @@ pub(crate) enum SyntaxSelectionMotion {
 }
 
 impl SyntaxSelectionMotion {
-    pub(crate) fn from_key(key: &str, extend: bool) -> Option<Self> {
-        Some(match key {
-            "Alt-o" | "Alt-ArrowUp" => Self::Expand,
-            "Alt-i" | "Alt-ArrowDown" => Self::Shrink,
-            "Alt-n" | "Alt-ArrowRight" => Self::Sibling(Direction::Forward),
-            "Alt-p" | "Alt-ArrowLeft" => Self::Sibling(Direction::Backward),
-            "Alt-a" => Self::AllSiblings,
-            "Alt-I" | "Alt-Shift-ArrowDown" => Self::AllChildren,
-            "Alt-b" | "Alt-e" => Self::ParentBoundary {
-                direction: if key == "Alt-b" {
-                    Direction::Backward
-                } else {
-                    Direction::Forward
-                },
-                movement: if extend {
-                    Movement::Extend
-                } else {
-                    Movement::Move
-                },
-            },
+    pub(crate) fn from_command(name: &str) -> Option<Self> {
+        let boundary = |direction, movement| Self::ParentBoundary {
+            direction,
+            movement,
+        };
+        Some(match name {
+            "expand_selection" => Self::Expand,
+            "shrink_selection" => Self::Shrink,
+            "select_next_sibling" => Self::Sibling(Direction::Forward),
+            "select_prev_sibling" => Self::Sibling(Direction::Backward),
+            "select_all_siblings" => Self::AllSiblings,
+            "select_all_children" => Self::AllChildren,
+            "move_parent_node_end" => boundary(Direction::Forward, Movement::Move),
+            "move_parent_node_start" => boundary(Direction::Backward, Movement::Move),
+            "extend_parent_node_end" => boundary(Direction::Forward, Movement::Extend),
+            "extend_parent_node_start" => boundary(Direction::Backward, Movement::Extend),
             _ => return None,
         })
     }
@@ -217,26 +213,13 @@ pub(crate) fn jump_selection(target: Range, primary: Range, extend: bool) -> Sel
 
 #[derive(Clone, Copy)]
 pub(crate) struct CharacterMotion {
-    direction: Direction,
-    inclusive: bool,
-    extend: bool,
-    count: usize,
+    pub(crate) direction: Direction,
+    pub(crate) inclusive: bool,
+    pub(crate) extend: bool,
+    pub(crate) count: usize,
 }
 
 impl CharacterMotion {
-    pub(crate) fn new(key: &str, extend: bool, count: usize) -> Self {
-        Self {
-            direction: if matches!(key, "f" | "t") {
-                Direction::Forward
-            } else {
-                Direction::Backward
-            },
-            inclusive: matches!(key, "f" | "F"),
-            extend,
-            count,
-        }
-    }
-
     // Adapted from helix-term's find_char and find_char_impl (MPL-2.0).
     pub(crate) fn search_char(self, text: RopeSlice, selection: &Selection, ch: char) -> Selection {
         selection

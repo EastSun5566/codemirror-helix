@@ -2147,6 +2147,11 @@ export function submitHelixCommand(
 }
 
 /** @internal */
+export function runBoundHelixCommand(view: EditorView, line: string) {
+  getCommandPanel(view).runBoundCommand(line);
+}
+
+/** @internal */
 export function showHelixRecording(view: EditorView, register: string | undefined) {
   getStatusPanel(view).setRecording(register);
 }

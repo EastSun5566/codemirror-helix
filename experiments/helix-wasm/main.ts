@@ -3,6 +3,7 @@ import "codemirror/lib/codemirror.css";
 import "codemirror-helix-cm5/style.css";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
+import type { HelixConfig } from "codemirror-helix-core";
 import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5/wasm";
 import {
   externalCommands,
@@ -66,11 +67,13 @@ async function start() {
     wrapWidth?: number,
     language?: string,
     scrolloff?: number,
+    keys?: HelixConfig["keys"],
   ) {
     controller?.destroy();
     cm5.setSize("", 110);
     cm5.setOption("lineWrapping", wrapWidth !== undefined);
     const config = {
+      keys,
       "editor.language": language,
       "editor.scrolloff": scrolloff,
       ...(wrapWidth === undefined

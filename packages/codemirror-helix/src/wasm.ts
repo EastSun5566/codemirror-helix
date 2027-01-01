@@ -37,6 +37,7 @@ import {
   helixPresentation,
   openHelixCommandPanel,
   showHelixRecording,
+  runBoundHelixCommand,
   submitHelixCommand,
   openHelixPrompt,
   showHelixMessage,
@@ -336,12 +337,13 @@ export function helix(options: HelixCm6WasmOptions): Extension {
               applyChanges: (changes) => view.dispatch({ changes }),
               operation: (callback) => callback(),
               setMode: () => {},
-              undo: () => this.engine?.handleKey("u") ?? false,
-              redo: () => this.engine?.handleKey("U") ?? false,
+              undo: () => this.engine?.runHelixCommand("undo") ?? false,
+              redo: () => this.engine?.runHelixCommand("redo") ?? false,
               readClipboard: () => navigator.clipboard.readText(),
               writeClipboard: (text) => navigator.clipboard.writeText(text),
               openCommandPanel: (run, text, commands) =>
                 openHelixCommandPanel(view, run, text, commands),
+              runCommandLine: (line) => runBoundHelixCommand(view, line),
               submitCommand: (run, text) => submitHelixCommand(view, run, text),
               showRecording: (register) => showHelixRecording(view, register),
               getExternalCommand(name) {

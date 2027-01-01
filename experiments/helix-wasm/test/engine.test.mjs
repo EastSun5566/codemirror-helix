@@ -100,7 +100,7 @@ test("pending navigation accepts punctuation before host bindings and honors res
   engine.handleKey(":");
   assert.deepEqual(prompts, ["command", "command"]);
   engine.handleKey("m");
-  assert.equal(engine.handleKey("z"), false);
+  assert.equal(engine.handleKey("z"), true);
   engine.handleKey(":");
   assert.deepEqual(prompts, ["command", "command", "command"]);
   engine.destroy();
@@ -1070,4 +1070,164 @@ test("Ctrl-r inserts the clipboard and gives up its register when interrupted", 
   await new Promise((resolve) => setTimeout(resolve));
   assert.equal(app.doc, "aXone\n");
   assert.equal(app.errors.length, 1);
+});
+
+/** Presses keys in an editor with the `[keys]` of an hx config. */
+function keyed(doc, keys, options = {}, clipboard, host) {
+  const messages = [];
+  const app = session(
+    doc,
+    clipboard,
+    {
+      ...options,
+      config: { ...options.config, keys },
+      onStatus: (event) => event.type === "message" && messages.push(event.message),
+    },
+    host,
+  );
+  const press = (...keys) => keys.map((key) => app.engine.handleKey(key));
+  return Object.assign(app, { press, messages });
+}
+
+test("an hx keymap is checked when the editor opens", () => {
+  const invalid = [
+    [{ normal: { x: "nope" } }, "No command named 'nope'"],
+    [{ normal: { x: ":" } }, "No TypableCommand named ':'"],
+    [{ normal: { x: ":42" } }, "No TypableCommand named ':42'"],
+    [{ normal: { "Q-x": "undo" } }, "Invalid key modifier 'Q-'"],
+    [{ normal: { nope: "undo" } }, "Invalid key code 'nope'"],
+    [{ normal: { x: ["@w", "undo"] } }, "macro keybindings may not be used"],
+    [{ normal: { x: 1 } }, "needs a command, list of commands, or sub-keymap"],
+    [{ normal: { x: [1] } }, "needs a command, list of commands, or sub-keymap"],
+    [{ normal: { x: "@<nope>" } }, "Invalid key code 'nope'"],
+    [{ normal: "undo" }, "The keys of 'normal' mode need to be a keymap"],
+    [{ visual: {} }, "Invalid mode 'visual'"],
+  ];
+  for (const [keys, message] of invalid) {
+    assert.throws(
+      () => keyed("one\n", keys),
+      (error) => error.message.includes(message),
+    );
+  }
+});
+
+test("a key can run a command line of Helix or of the host", () => {
+  const calls = [];
+  const externalCommands = {
+    write: (_context, args) => calls.push(["write", args]),
+    signature_help: ({ count }) => calls.push(["signature_help", count]),
+  };
+  const normal = {
+    "C-s": ":write now",
+    "C-y": ":nope",
+    "C-e": ":echo hi",
+    K: "signature_help",
+    ";": "command_mode",
+    ":": "collapse_selection",
+  };
+  const prompts = [];
+  const app = keyed(
+    "one two\n",
+    { normal },
+    { externalCommands, onPrompt: (request) => prompts.push(request.kind) },
+  );
+  assert.deepEqual(app.press("Ctrl-s", "Ctrl-y", "3", "K", ";", "w", ":"), [
+    ...Array(7).fill(true),
+  ]);
+  assert.deepEqual(calls, [
+    ["write", ["now"]],
+    ["signature_help", 3],
+  ]);
+  assert.deepEqual(app.errors, ["no such command: 'nope'"]);
+  assert.deepEqual(prompts, ["command"]);
+  assert.deepEqual(app.engine.snapshot().selections, [{ anchor: 3, head: 4 }]);
+  app.press("Ctrl-e");
+  assert.deepEqual(app.messages, ["hi"]);
+});
+
+test("a sequence waits for the host and is one step to undo", async () => {
+  const calls = [];
+  const normal = {
+    Z: ["delete_selection", "paste_clipboard_before", ":write", "delete_selection"],
+    X: ["delete_selection", "select_line_below", "delete_selection"],
+  };
+  const app = keyed(
+    "one\ntwo\nthree\n",
+    { normal },
+    { externalCommands: { write: () => calls.push(app.doc) } },
+    async () => "CLIP",
+  );
+  app.press("Z");
+  assert.equal(app.doc, "ne\ntwo\nthree\n");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(calls, ["CLIPne\ntwo\nthree\n"]);
+  assert.equal(app.doc, "ne\ntwo\nthree\n");
+  app.press("u", "u");
+  assert.equal(app.doc, "one\ntwo\nthree\n");
+
+  app.press("X");
+  assert.equal(app.doc, "two\nthree\n");
+  app.press("u");
+  assert.equal(app.doc, "one\ntwo\nthree\n");
+
+  // A key from the user comes before the rest of a sequence.
+  app.press("Z", "w");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.equal(app.doc, "ne\ntwo\nthree\n");
+  assert.deepEqual(app.errors, ["Clipboard edit discarded because the editor changed"]);
+  app.press("u");
+  assert.equal(app.doc, "one\ntwo\nthree\n");
+});
+
+test("keys bound to macros and Cmd keys run, and a macro does not run itself", () => {
+  const normal = { "A-w": "@wd", "A-r": "@<A-r>", "Cmd-s": "delete_selection" };
+  const app = keyed("one two three\n", { normal });
+  assert.deepEqual(app.press("Alt-w", "Meta-s", "Meta-c"), [true, true, false]);
+  assert.equal(app.doc, "wo three\n");
+  app.press("Alt-r");
+  assert.deepEqual(app.errors, [
+    "Cannot execute macro because the [@] register is already playing a macro",
+  ]);
+});
+
+test("the keys of Insert mode can be longer, and other text stays with the browser", () => {
+  const app = keyed("\n", { insert: { j: { k: "normal_mode" } } });
+  assert.deepEqual(app.press("i", "x", "j"), [true, false, true]);
+  assert.equal(app.doc, "\n");
+  app.press("x");
+  assert.equal(app.doc, "jx\n");
+  app.press("j", "k");
+  assert.equal(app.engine.getMode(), "normal");
+  assert.equal(app.doc, "jx\n");
+});
+
+test("the host changes the mode whatever the keys do", () => {
+  const app = keyed("one\n", {
+    normal: { i: "no_op", v: "no_op" },
+    insert: { esc: "no_op" },
+  });
+  app.engine.setMode("select");
+  assert.equal(app.engine.getMode(), "select");
+  app.engine.setMode("insert");
+  app.press("Escape");
+  assert.equal(app.engine.getMode(), "insert");
+  app.engine.setMode("normal");
+  assert.equal(app.engine.getMode(), "normal");
+});
+
+test("a prompt in a sequence survives the commands after it", () => {
+  const prompts = [];
+  const app = keyed(
+    "one two\n",
+    { normal: { X: ["select_all", "select_regex", "delete_selection"] } },
+    { onPrompt: (request) => prompts.push(request) },
+  );
+  app.press("X");
+  assert.equal(app.doc, "");
+  // hx crashes here, because the saved selection is outside of the text.
+  prompts[0].onInput("t");
+  prompts[0].onSubmit("t");
+  app.press("u");
+  assert.equal(app.doc, "one two\n");
+  assert.equal(app.engine.getMode(), "normal");
 });

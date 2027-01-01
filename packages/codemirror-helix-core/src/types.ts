@@ -22,7 +22,20 @@ export interface HelixSnapshot {
   history?: unknown;
 }
 
+/**
+ * A command in an hx config: the name of a static command such as `move_line_down`, a command
+ * line such as `:write`, or the keys of a macro such as `@x<A-d>`.
+ */
+export type HelixKeyCommand = string;
+
+/** Keys as an hx config names them, such as `C-s`, `ret` or `A-minus`. */
+export interface HelixKeyBindings {
+  [key: string]: HelixKeyCommand | readonly HelixKeyCommand[] | HelixKeyBindings;
+}
+
 export interface HelixConfig {
+  /** The `[keys]` section of an hx config, which the WASM engine adds to the default keys. */
+  keys?: Partial<Record<HelixMode, HelixKeyBindings>>;
   "editor.default-yank-register"?: string;
   "editor.language"?: string;
   "editor.line-number"?: "absolute" | "relative";
@@ -72,8 +85,10 @@ export type HelixHostCommand =
   // Space
   | "file_picker"
   | "file_picker_in_current_directory"
+  | "file_picker_in_current_buffer_directory"
   | "file_explorer"
   | "file_explorer_in_current_buffer_directory"
+  | "file_explorer_in_current_directory"
   | "buffer_picker"
   | "jumplist_picker"
   | "symbol_picker"
@@ -85,6 +100,7 @@ export type HelixHostCommand =
   | "last_picker"
   | "global_search"
   | "hover"
+  | "signature_help"
   | "rename_symbol"
   | "select_references_to_symbol_under_cursor"
   | "command_palette"
@@ -110,6 +126,7 @@ export type HelixHostCommand =
   | "goto_last_change"
   // Space w and Ctrl-w
   | "rotate_view"
+  | "rotate_view_reverse"
   | "hsplit"
   | "vsplit"
   | "transpose_view"
