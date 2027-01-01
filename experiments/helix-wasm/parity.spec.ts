@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Key } from "webdriverio";
+import { parts } from "./wdio.conf.ts";
 import type CodeMirror from "codemirror";
 import type { EditorView } from "@codemirror/view";
 import type { HelixConfig, HelixKeyBindings } from "codemirror-helix-core";
@@ -217,9 +218,12 @@ const spacing: Fixture[] = [
     ["w", '"', "a", " ", "y", "w", '"', "a", " ", "p"],
     [" ", "Escape", "w", " ", "y"],
     ["3", " ", "Escape", "w", " ", "y"],
-  ].map(
-    (keys): Fixture => ({ text: "one two three\n", start: [1, 1], keys, register: "+" }),
-  ),
+  ].map((keys): Fixture => ({
+    text: "one two three\n",
+    start: [1, 1],
+    keys,
+    register: "+",
+  })),
   { text: words, start: [1, 1], keys: ["w", " ", "x", "d"] },
   { text: words, start: [1, 1], keys: ["w", " ", "w", "n", "Escape", "d"] },
   { text: words, start: [1, 1], keys: ["w", "Ctrl-w", "Escape", "d"] },
@@ -241,9 +245,12 @@ const spacing: Fixture[] = [
     ["%", "Alt-s", " ", "C"],
     ["%", "Alt-s", "_", " ", "C", " ", "c"],
     ["v", "l", " ", "c", "l"],
-  ].map(
-    (keys): Fixture => ({ text: script, start: [1, 1], keys, language: "javascript" }),
-  ),
+  ].map((keys): Fixture => ({
+    text: script,
+    start: [1, 1],
+    keys,
+    language: "javascript",
+  })),
 ];
 const saves = (count: number) =>
   Array.from({ length: count }, () => ["l", "Ctrl-s"]).flat();
@@ -321,13 +328,11 @@ const jumping: Fixture[] = [
     [...saves(33), "3", "0", "Ctrl-o"],
     [...saves(33), "3", "1", "Ctrl-o"],
     [...saves(30), "l", "3", "0", "Ctrl-o"],
-  ].map(
-    (keys): Fixture => ({
-      text: "alpha beta gamma delta epsilon\n  beta 🙂 end\n\n  gamma\nomega\n",
-      start: [1, 1],
-      keys,
-    }),
-  ),
+  ].map((keys): Fixture => ({
+    text: "alpha beta gamma delta epsilon\n  beta 🙂 end\n\n  gamma\nomega\n",
+    start: [1, 1],
+    keys,
+  })),
   ...[
     ["g", "e", "Ctrl-o", "g", "t"],
     ["3", "0", "G", "Ctrl-o", "g", "t"],
@@ -393,8 +398,17 @@ const commanding: Fixture[] = [
     [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "Enter"],
     [...typed("3"), ...typed("4"), "g", "g", ":", "ArrowUp", "ArrowUp", "Enter"],
     [
-      ...[...typed("3"), ...typed("4"), "g", "g", ":"],
-      ...["ArrowUp", "ArrowUp", "ArrowUp", "ArrowDown", "Escape", "l"],
+      ...typed("3"),
+      ...typed("4"),
+      "g",
+      "g",
+      ":",
+      "ArrowUp",
+      "ArrowUp",
+      "ArrowUp",
+      "ArrowDown",
+      "Escape",
+      "l",
     ],
     [...typed("3"), ...typed("4"), "g", "g", ":", "5", "ArrowUp", "ArrowUp", "Enter"],
     [...typed("goto x"), ...typed("4"), "g", "g", ":", "ArrowUp", "ArrowUp", "Enter"],
@@ -503,13 +517,11 @@ const recording: Fixture[] = [
     "%s[aeiou]<ret>d",
     ":2<ret>d",
     "%<A-s>I🙂<esc>",
-  ].map(
-    (text): Fixture => ({
-      text: `${text}\none two three\nfour\n`,
-      start: [1, 1],
-      keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q"],
-    }),
-  ),
+  ].map((text): Fixture => ({
+    text: `${text}\none two three\nfour\n`,
+    start: [1, 1],
+    keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q"],
+  })),
   // The keys after the replay finish a command that the macro leaves open.
   ...[
     ["f", "e", "d"],
@@ -518,24 +530,20 @@ const recording: Fixture[] = [
     ["ix", "y", "Escape"],
     ["/re", "e", "Enter", "d"],
     [":", "3", "Enter", "d"],
-  ].map(
-    ([macro, ...keys]): Fixture => ({
-      text: `${macro}\none two three\nfour\n`,
-      start: [1, 1],
-      keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q", ...keys],
-    }),
-  ),
+  ].map(([macro, ...keys]): Fixture => ({
+    text: `${macro}\none two three\nfour\n`,
+    start: [1, 1],
+    keys: ["g", "l", "v", "g", "h", '"', "@", "y", "Escape", "j", "q", ...keys],
+  })),
   ...[
     ["Q", "Ctrl-d", "g", "t", "Q", "q"],
     ["Q", "z", "t", "Q", "8", "j", "q", "g", "t"],
-  ].map(
-    (keys): Fixture => ({
-      text: viewportText,
-      start: [12, 4],
-      keys,
-      window: scrolled,
-    }),
-  ),
+  ].map((keys): Fixture => ({
+    text: viewportText,
+    start: [12, 4],
+    keys,
+    window: scrolled,
+  })),
 ];
 const fromRegister: Fixture[] = [
   ["w", '"', "a", "y", "g", "e", "i", "Ctrl-r", "a", "Escape"],
@@ -663,13 +671,11 @@ const longWords = [
   ["*", "2", "N"],
   ["*", "v", "N"],
   ["*", "v", "n", "N"],
-].map(
-  (keys): Fixture => ({
-    text: "foo-bar baz.qux one\n  two-three four.five\nfoo-bar six\n\nbaz.qux end\n",
-    start: [1, 5],
-    keys,
-  }),
-);
+].map((keys): Fixture => ({
+  text: "foo-bar baz.qux one\n  two-three four.five\nfoo-bar six\n\nbaz.qux end\n",
+  start: [1, 5],
+  keys,
+}));
 const inserting: Fixture[] = [
   { text: pairs, start: [2, 3], keys: ["i", "(", "Escape"] },
   { text: pairs, start: [2, 3], keys: ["i", "(", "x", ")", "y", "Escape"] },
@@ -739,20 +745,16 @@ const typing: Fixture[] = [
     ["v", ...typed("yank-join -"), "l"],
     typed("reflow 3"),
     typed("sort x"),
-  ].map(
-    (keys): Fixture => ({
-      text: mixedCase,
-      start: [1, 1],
-      keys: ["%", "s", "\\", "w", "+", "Enter", ...keys],
-    }),
-  ),
-  ...[typed("sort"), typed("sort -r")].map(
-    (keys): Fixture => ({
-      text: "pear\n\nfig 🙂\napple\n",
-      start: [1, 1],
-      keys: ["%", "Alt-s", ...keys],
-    }),
-  ),
+  ].map((keys): Fixture => ({
+    text: mixedCase,
+    start: [1, 1],
+    keys: ["%", "s", "\\", "w", "+", "Enter", ...keys],
+  })),
+  ...[typed("sort"), typed("sort -r")].map((keys): Fixture => ({
+    text: "pear\n\nfig 🙂\napple\n",
+    start: [1, 1],
+    keys: ["%", "Alt-s", ...keys],
+  })),
   ...[
     ["%", ...typed("reflow 20")],
     ["%", ...typed("reflow")],
@@ -831,14 +833,12 @@ const typing: Fixture[] = [
     ["x", "d", "g", "e", ...typed("earlier")],
     ["%", "Alt-s", ...typed("sort -r")],
     ["%", ...typed("reflow 40")],
-  ].map(
-    (keys): Fixture => ({
-      text: viewportText,
-      start: [12, 4],
-      keys,
-      window: scrolled,
-    }),
-  ),
+  ].map((keys): Fixture => ({
+    text: viewportText,
+    start: [12, 4],
+    keys,
+    window: scrolled,
+  })),
 ];
 
 const anyCase = "one One\nONE two\none Two\n";
@@ -881,9 +881,12 @@ const configuring: Fixture[] = [
     [...typed("set jump-label-alphabet aa"), "g", "w", "a", "c", "d"],
     [...typed('set jump-label-alphabet ""'), "g", "w", '"', '"', "d"],
     [...typed("toggle jump-label-alphabet ab cd"), "g", "w", "b", "a", "d"],
-  ].map(
-    (keys): Fixture => ({ text: viewportText, start: [3, 7], keys, window: windowed }),
-  ),
+  ].map((keys): Fixture => ({
+    text: viewportText,
+    start: [3, 7],
+    keys,
+    window: windowed,
+  })),
 ];
 if (process.env.HELIX_WASM_SYNTAX) {
   configuring.push(
@@ -896,14 +899,12 @@ if (process.env.HELIX_WASM_SYNTAX) {
       [...typed("toggle continue-comments"), "o", "x", "Escape"],
     ]
       .flatMap((keys) => [keys, [...noComments, ...keys], [...noComments, "j", ...keys]])
-      .map(
-        (keys): Fixture => ({
-          text: commented,
-          language: "javascript",
-          start: [1, 4],
-          keys,
-        }),
-      ),
+      .map((keys): Fixture => ({
+        text: commented,
+        language: "javascript",
+        start: [1, 4],
+        keys,
+      })),
     ...["simple", "tree-sitter", "hybrid", "nope"].flatMap((heuristic) =>
       [
         ["o", "x", "Escape"],
@@ -913,14 +914,12 @@ if (process.env.HELIX_WASM_SYNTAX) {
         ["j", "j", "o", "x", "Escape"],
         ["j", "j", "A", "Enter", "x", "Escape"],
         ["j", "j", "x", "c", "x", "Escape"],
-      ].map(
-        (keys): Fixture => ({
-          text: uneven,
-          language: "javascript",
-          start: [1, 1],
-          keys: [...typed(`set indent-heuristic ${heuristic}`), ...keys],
-        }),
-      ),
+      ].map((keys): Fixture => ({
+        text: uneven,
+        language: "javascript",
+        start: [1, 1],
+        keys: [...typed(`set indent-heuristic ${heuristic}`), ...keys],
+      })),
     ),
   );
 }
@@ -958,50 +957,42 @@ const unbound: Fixture[] = [
       ["v", "K", "K"],
       ["w", "K", "3", "K", "d"],
       ["e", "Alt-;", "K", "K"],
-    ].map(
-      (keys): Fixture => ({
-        text: "one twoThree four_five\n  six.seven HTTPServer\n\neight nine\nten\n",
-        start: [2, 8],
-        keys,
-        bindings: { normal: { K: command }, select: { K: command } },
-      }),
-    ),
+    ].map((keys): Fixture => ({
+      text: "one twoThree four_five\n  six.seven HTTPServer\n\neight nine\nten\n",
+      start: [2, 8],
+      keys,
+      bindings: { normal: { K: command }, select: { K: command } },
+    })),
   ),
   ...["half_page_up", "half_page_down", "page_cursor_up", "page_cursor_down"].flatMap(
     (command) =>
       [
         ["K", "g", "t"],
         ["v", "K", "K"],
-      ].map(
-        (keys): Fixture => ({
-          text: viewportText,
-          start: [14, 3],
-          keys,
-          window: { ...scrolled, rows: 9 },
-          bindings: { normal: { K: command }, select: { K: command } },
-        }),
-      ),
-  ),
-  ...["goto_window_top", "goto_window_center", "goto_window_bottom"].flatMap((command) =>
-    [["K"], ["2", "K"], ["v", "K"]].map(
-      (keys): Fixture => ({
+      ].map((keys): Fixture => ({
         text: viewportText,
         start: [14, 3],
         keys,
-        window: scrolled,
+        window: { ...scrolled, rows: 9 },
         bindings: { normal: { K: command }, select: { K: command } },
-      }),
-    ),
+      })),
   ),
-  ...["goto_word", "extend_to_word"].map(
-    (command): Fixture => ({
+  ...["goto_window_top", "goto_window_center", "goto_window_bottom"].flatMap((command) =>
+    [["K"], ["2", "K"], ["v", "K"]].map((keys): Fixture => ({
       text: viewportText,
-      start: [3, 1],
-      keys: ["K", "a", "f"],
-      window: windowed,
-      bindings: { normal: { K: command } },
-    }),
+      start: [14, 3],
+      keys,
+      window: scrolled,
+      bindings: { normal: { K: command }, select: { K: command } },
+    })),
   ),
+  ...["goto_word", "extend_to_word"].map((command): Fixture => ({
+    text: viewportText,
+    start: [3, 1],
+    keys: ["K", "a", "f"],
+    window: windowed,
+    bindings: { normal: { K: command } },
+  })),
   ...[
     "yank_joined",
     "yank_joined_to_clipboard",
@@ -1036,17 +1027,15 @@ const unbound: Fixture[] = [
       ["w", "K"],
       ["w", "2", "K", "u"],
       ["w", "v", "K", "l"],
-    ].map(
-      (keys): Fixture => ({
-        text: words,
-        start: [1, 1],
-        keys: ["e", "M", ...keys],
-        bindings: {
-          normal: { M: "yank_to_primary_clipboard", K: command },
-          select: { K: command },
-        },
-      }),
-    ),
+    ].map((keys): Fixture => ({
+      text: words,
+      start: [1, 1],
+      keys: ["e", "M", ...keys],
+      bindings: {
+        normal: { M: "yank_to_primary_clipboard", K: command },
+        select: { K: command },
+      },
+    })),
   ),
   ...[
     ["y", "K", "a", "b"],
@@ -1054,164 +1043,149 @@ const unbound: Fixture[] = [
     ["K", "z", "b"],
     ["e", "y", '"', "b", "K", '"', "b"],
     ["K", "Escape", "l"],
-  ].map(
-    (keys): Fixture => ({
-      text: words,
-      start: [1, 1],
-      keys,
-      register: "b",
-      bindings: { normal: { K: "copy_between_registers" } },
-    }),
-  ),
+  ].map((keys): Fixture => ({
+    text: words,
+    start: [1, 1],
+    keys,
+    register: "b",
+    bindings: { normal: { K: "copy_between_registers" } },
+  })),
 ];
 
 const sequence = ["open_below", "normal_mode"];
 const escaping = { insert: { j: { k: "normal_mode" } } };
-const binding: Fixture[] = [
-  ...(
+const binding: Fixture[] = (
+  [
+    [{ normal: { ret: sequence } }, ["Enter", "i", "x", "Escape"]],
+    [{ normal: { ret: sequence } }, ["2", "Enter", "u", "w"]],
+    [{ normal: { ret: sequence } }, ["Enter", "Enter", ".", "Escape"]],
+    [{ normal: { X: ["delete_selection", "delete_selection"] } }, ["e", "X", "u"]],
+    [{ normal: { X: ["move_char_right", "move_line_down"] } }, ["2", "X"]],
     [
-      [{ normal: { ret: sequence } }, ["Enter", "i", "x", "Escape"]],
-      [{ normal: { ret: sequence } }, ["2", "Enter", "u", "w"]],
-      [{ normal: { ret: sequence } }, ["Enter", "Enter", ".", "Escape"]],
-      [{ normal: { X: ["delete_selection", "delete_selection"] } }, ["e", "X", "u"]],
-      [{ normal: { X: ["move_char_right", "move_line_down"] } }, ["2", "X"]],
-      [
-        { normal: { X: ["select_line_below", "yank", "delete_selection"] } },
-        ['"', "a", "X", "p"],
-      ],
-      [
-        { normal: { X: ["select_line_below", "change_selection"] } },
-        ["X", "a", "Escape"],
-      ],
-      [
-        { normal: { X: ["select_line_below", "change_selection"] } },
-        ["X", "a", "Escape", "j", "."],
-      ],
-      [{ normal: { X: ["delete_selection", "paste_after", "undo"] } }, ["e", "X", "u"]],
-      [{ normal: { X: ["delete_selection", "undo"] } }, ["e", "X"]],
-      [{ normal: { X: ["delete_selection", "redo"] } }, ["e", "d", "u", "X", "U"]],
-      [{ normal: { X: ["find_next_char", "delete_selection"] } }, ["X", "e", "l"]],
-      [{ normal: { X: ["replace", "move_char_right"] } }, ["X", "z", "d"]],
-      [{ normal: { X: ["select_mode", "goto_line_end"] } }, ["X", "l", "d"]],
-      [
-        { normal: { X: ["insert_mode", "normal_mode", "append_mode"] } },
-        ["X", "z", "Escape"],
-      ],
-      [{ normal: { X: [] } }, ["X", "l"]],
-      [{ normal: { X: ":goto 2" } }, ["X", "d"]],
-      [{ normal: { X: [":goto 2", "delete_selection"] } }, ["X", "u"]],
-      [{ normal: { X: [":goto x", "delete_selection"] } }, ["X"]],
-      [{ normal: { X: ":echo" } }, ["3", "X", "l"]],
-      [{ normal: { X: ":yank-join ," } }, [...eachWord, "X"]],
-      [{ normal: { X: "@wd" } }, ["X", "u"]],
-      [{ normal: { X: "@wd" } }, ["2", "X"]],
-      [{ normal: { X: "@ihi<esc>" } }, ["X", "w", "."]],
-      [{ normal: { X: "@2" } }, ["X", "l"]],
-      [{ normal: { X: "@X" } }, ["X", "l"]],
-      [{ normal: { X: "@<ret>", ret: "@wd" } }, ["X", "l"]],
-      [{ normal: { X: "@wd" } }, ["Q", "X", "l", "Q", "q"]],
-      [{ normal: { g: { a: "delete_selection" } } }, ["g", "a", "g", "l", "d"]],
-      [{ normal: { g: "delete_selection" } }, ["g", "l"]],
-      [{ normal: { g: { l: { l: "goto_line_end" } } } }, ["g", "l", "l", "d"]],
-      [{ normal: { X: { Y: { Z: "goto_line_end" } } } }, ["X", "Y", "Z", "d"]],
-      [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "z", "l"]],
-      [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "Escape", "l"]],
-      [{ normal: { X: { Y: "move_char_right" } } }, ["3", "X", "Y"]],
-      [{ normal: { X: { Y: "delete_selection" } } }, ['"', "a", "X", "Y", '"', "a", "P"]],
-      [{ normal: { X: { "2": "goto_line_end" } } }, ["X", "2", "d"]],
-      [{ normal: { X: { "2": "goto_line_end" } } }, ["3", "X", "2", "d"]],
-      [{ normal: { "2": "goto_line_end" } }, ["2", "l"]],
-      [{ normal: { "2": "goto_line_end" } }, ["3", "2", "l"]],
-      [{ normal: { "0": "goto_line_end" } }, ["0", "d"]],
-      [{ normal: { ".": "goto_line_end" } }, ["i", "a", "Escape", "."]],
-      [{ normal: { X: { ".": "goto_line_end" } } }, ["X", ".", "d"]],
-      [{ normal: { esc: "delete_selection" } }, ["Escape", "l"]],
-      [
-        { normal: { esc: ["collapse_selection", "keep_primary_selection"] } },
-        ["C", "Escape"],
-      ],
-      [{ normal: { w: "delete_selection" } }, ["v", "w", "d"]],
-      [{ select: { w: "delete_selection" } }, ["v", "w", "w", "d"]],
-      [{ select: { esc: "delete_selection" } }, ["v", "e", "Escape", "w"]],
-      [{ normal: { Z: { l: "goto_line_end" } } }, ["Z", "l", "Escape", "j", "d"]],
-      [{ normal: { Z: { l: "delete_selection" } } }, ["Z", "3", "l", "l", "Escape"]],
-      [
-        { normal: { Z: { l: "insert_mode", a: "goto_line_end" } } },
-        ["Z", "l", "a", "h", "Escape", "a", "Escape", "d"],
-      ],
-      [
-        { normal: { "A-x": "goto_line_end", "C-u": "delete_selection" } },
-        ["Alt-x", "Ctrl-u"],
-      ],
-      [{ normal: { "S-tab": "goto_line_end", minus: "undo" } }, ["Shift-Tab", "d", "-"]],
-      [{ normal: { space: "goto_line_end", lt: "undo" } }, [" ", "d"]],
-      [escaping, ["i", "j", "k", "d"]],
-      [escaping, ["i", "x", "j", "x", "Escape"]],
-      [escaping, ["i", "j", "j", "k", "k", "Escape"]],
-      [escaping, ["i", "j", "Escape", "Escape", "d"]],
-      [escaping, ["i", "j", "Enter", "Escape"]],
-      [escaping, ["i", "j", "Backspace", "Escape"]],
-      [escaping, ["i", "j", "Ctrl-w", "Escape"]],
-      [escaping, ["i", "x", "j", "k", "w", "."]],
-      [escaping, ["i", "x", "j", "z", "Escape", "w", "."]],
-      [escaping, ["i", "x", "j", "k", "w", ".", "u"]],
-      [{ insert: { "A-d": "delete_word_backward" } }, ["A", " ", "a", "Alt-d", "Escape"]],
-      [{ insert: { "C-s": ["normal_mode", "undo"] } }, ["i", "x", "Ctrl-s", "l"]],
-      [
-        { insert: { "C-s": "goto_line_end_newline" } },
-        ["i", "x", "Ctrl-s", "y", "Escape"],
-      ],
-      [
-        { insert: { "C-s": ["delete_char_backward", "goto_line_start"] } },
-        ["i", "x", "y", "Ctrl-s", "z", "Escape", "u"],
-      ],
-      [{ insert: { "C-s": "select_line_below" } }, ["i", "x", "Ctrl-s", "Escape", "d"]],
-      [{ insert: { "C-s": "@ab<left>c" } }, ["i", "x", "Ctrl-s", "Escape", "u"]],
-      [
-        { insert: { "C-s": "delete_selection" } },
-        ["i", "x", "Ctrl-s", "y", "Escape", "u"],
-      ],
-      [{ insert: { "C-s": ":goto 2" } }, ["i", "x", "Ctrl-s", "y", "Escape"]],
-      [{ insert: { x: "normal_mode" } }, ["i", "a", "x", "l"]],
-      [
-        { insert: { esc: "goto_line_start", "C-s": "normal_mode" } },
-        ["i", "a", "Escape", "b", "Ctrl-s"],
-      ],
-      [
-        { normal: { X: ["insert_mode", "insert_newline", "insert_tab"] } },
-        ["X", "a", "Escape"],
-      ],
-      [{ normal: { X: "commit_undo_checkpoint" } }, ["X", "l"]],
-      [{ normal: { X: ["insert_mode", "delete_word_forward"] } }, ["3", "X", "Escape"]],
-      [
-        { normal: { X: ["insert_mode", "delete_char_forward"] } },
-        ["3", "X", "Escape", "u"],
-      ],
-      [{ normal: { X: ["insert_mode", "kill_to_line_end"] } }, ["X", "a", "Escape"]],
-      [
-        { normal: { X: ["search_next", "delete_selection"] } },
-        ["/", "t", "Enter", "2", "X"],
-      ],
-      [
-        { normal: { X: ["move_next_word_start", "save_selection"] } },
-        ["X", "j", "j", "Ctrl-o"],
-      ],
-      [{ normal: { X: "repeat_last_motion" } }, ["f", "e", "X"]],
-      [{ normal: { X: ["indent", "toggle_comments", "unindent"] } }, ["X", "u"]],
-      [{ normal: { X: ["earlier", "later"] } }, ["d", "d", "X"]],
-      [{ normal: { X: ["goto_line", "delete_selection"] } }, ["2", "X"]],
-      [{ normal: { X: ["match_brackets", "surround_add"] } }, ["e", "X", "(", "d"]],
-      [{ normal: { X: ["paste_after", "paste_after"] } }, ["y", "X", "u"]],
-    ] as [HelixConfig["keys"], string[]][]
-  ).map(
-    ([bindings, keys]): Fixture => ({
-      text: "one two three\n  four five\nsix (seven)\n",
-      start: [1, 2],
-      keys,
-      bindings,
-    }),
-  ),
-];
+      { normal: { X: ["select_line_below", "yank", "delete_selection"] } },
+      ['"', "a", "X", "p"],
+    ],
+    [{ normal: { X: ["select_line_below", "change_selection"] } }, ["X", "a", "Escape"]],
+    [
+      { normal: { X: ["select_line_below", "change_selection"] } },
+      ["X", "a", "Escape", "j", "."],
+    ],
+    [{ normal: { X: ["delete_selection", "paste_after", "undo"] } }, ["e", "X", "u"]],
+    [{ normal: { X: ["delete_selection", "undo"] } }, ["e", "X"]],
+    [{ normal: { X: ["delete_selection", "redo"] } }, ["e", "d", "u", "X", "U"]],
+    [{ normal: { X: ["find_next_char", "delete_selection"] } }, ["X", "e", "l"]],
+    [{ normal: { X: ["replace", "move_char_right"] } }, ["X", "z", "d"]],
+    [{ normal: { X: ["select_mode", "goto_line_end"] } }, ["X", "l", "d"]],
+    [
+      { normal: { X: ["insert_mode", "normal_mode", "append_mode"] } },
+      ["X", "z", "Escape"],
+    ],
+    [{ normal: { X: [] } }, ["X", "l"]],
+    [{ normal: { X: ":goto 2" } }, ["X", "d"]],
+    [{ normal: { X: [":goto 2", "delete_selection"] } }, ["X", "u"]],
+    [{ normal: { X: [":goto x", "delete_selection"] } }, ["X"]],
+    [{ normal: { X: ":echo" } }, ["3", "X", "l"]],
+    [{ normal: { X: ":yank-join ," } }, [...eachWord, "X"]],
+    [{ normal: { X: "@wd" } }, ["X", "u"]],
+    [{ normal: { X: "@wd" } }, ["2", "X"]],
+    [{ normal: { X: "@ihi<esc>" } }, ["X", "w", "."]],
+    [{ normal: { X: "@2" } }, ["X", "l"]],
+    [{ normal: { X: "@X" } }, ["X", "l"]],
+    [{ normal: { X: "@<ret>", ret: "@wd" } }, ["X", "l"]],
+    [{ normal: { X: "@wd" } }, ["Q", "X", "l", "Q", "q"]],
+    [{ normal: { g: { a: "delete_selection" } } }, ["g", "a", "g", "l", "d"]],
+    [{ normal: { g: "delete_selection" } }, ["g", "l"]],
+    [{ normal: { g: { l: { l: "goto_line_end" } } } }, ["g", "l", "l", "d"]],
+    [{ normal: { X: { Y: { Z: "goto_line_end" } } } }, ["X", "Y", "Z", "d"]],
+    [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "z", "l"]],
+    [{ normal: { X: { Y: "goto_line_end" } } }, ["X", "Escape", "l"]],
+    [{ normal: { X: { Y: "move_char_right" } } }, ["3", "X", "Y"]],
+    [{ normal: { X: { Y: "delete_selection" } } }, ['"', "a", "X", "Y", '"', "a", "P"]],
+    [{ normal: { X: { "2": "goto_line_end" } } }, ["X", "2", "d"]],
+    [{ normal: { X: { "2": "goto_line_end" } } }, ["3", "X", "2", "d"]],
+    [{ normal: { "2": "goto_line_end" } }, ["2", "l"]],
+    [{ normal: { "2": "goto_line_end" } }, ["3", "2", "l"]],
+    [{ normal: { "0": "goto_line_end" } }, ["0", "d"]],
+    [{ normal: { ".": "goto_line_end" } }, ["i", "a", "Escape", "."]],
+    [{ normal: { X: { ".": "goto_line_end" } } }, ["X", ".", "d"]],
+    [{ normal: { esc: "delete_selection" } }, ["Escape", "l"]],
+    [
+      { normal: { esc: ["collapse_selection", "keep_primary_selection"] } },
+      ["C", "Escape"],
+    ],
+    [{ normal: { w: "delete_selection" } }, ["v", "w", "d"]],
+    [{ select: { w: "delete_selection" } }, ["v", "w", "w", "d"]],
+    [{ select: { esc: "delete_selection" } }, ["v", "e", "Escape", "w"]],
+    [{ normal: { Z: { l: "goto_line_end" } } }, ["Z", "l", "Escape", "j", "d"]],
+    [{ normal: { Z: { l: "delete_selection" } } }, ["Z", "3", "l", "l", "Escape"]],
+    [
+      { normal: { Z: { l: "insert_mode", a: "goto_line_end" } } },
+      ["Z", "l", "a", "h", "Escape", "a", "Escape", "d"],
+    ],
+    [
+      { normal: { "A-x": "goto_line_end", "C-u": "delete_selection" } },
+      ["Alt-x", "Ctrl-u"],
+    ],
+    [{ normal: { "S-tab": "goto_line_end", minus: "undo" } }, ["Shift-Tab", "d", "-"]],
+    [{ normal: { space: "goto_line_end", lt: "undo" } }, [" ", "d"]],
+    [escaping, ["i", "j", "k", "d"]],
+    [escaping, ["i", "x", "j", "x", "Escape"]],
+    [escaping, ["i", "j", "j", "k", "k", "Escape"]],
+    [escaping, ["i", "j", "Escape", "Escape", "d"]],
+    [escaping, ["i", "j", "Enter", "Escape"]],
+    [escaping, ["i", "j", "Backspace", "Escape"]],
+    [escaping, ["i", "j", "Ctrl-w", "Escape"]],
+    [escaping, ["i", "x", "j", "k", "w", "."]],
+    [escaping, ["i", "x", "j", "z", "Escape", "w", "."]],
+    [escaping, ["i", "x", "j", "k", "w", ".", "u"]],
+    [{ insert: { "A-d": "delete_word_backward" } }, ["A", " ", "a", "Alt-d", "Escape"]],
+    [{ insert: { "C-s": ["normal_mode", "undo"] } }, ["i", "x", "Ctrl-s", "l"]],
+    [{ insert: { "C-s": "goto_line_end_newline" } }, ["i", "x", "Ctrl-s", "y", "Escape"]],
+    [
+      { insert: { "C-s": ["delete_char_backward", "goto_line_start"] } },
+      ["i", "x", "y", "Ctrl-s", "z", "Escape", "u"],
+    ],
+    [{ insert: { "C-s": "select_line_below" } }, ["i", "x", "Ctrl-s", "Escape", "d"]],
+    [{ insert: { "C-s": "@ab<left>c" } }, ["i", "x", "Ctrl-s", "Escape", "u"]],
+    [{ insert: { "C-s": "delete_selection" } }, ["i", "x", "Ctrl-s", "y", "Escape", "u"]],
+    [{ insert: { "C-s": ":goto 2" } }, ["i", "x", "Ctrl-s", "y", "Escape"]],
+    [{ insert: { x: "normal_mode" } }, ["i", "a", "x", "l"]],
+    [
+      { insert: { esc: "goto_line_start", "C-s": "normal_mode" } },
+      ["i", "a", "Escape", "b", "Ctrl-s"],
+    ],
+    [
+      { normal: { X: ["insert_mode", "insert_newline", "insert_tab"] } },
+      ["X", "a", "Escape"],
+    ],
+    [{ normal: { X: "commit_undo_checkpoint" } }, ["X", "l"]],
+    [{ normal: { X: ["insert_mode", "delete_word_forward"] } }, ["3", "X", "Escape"]],
+    [
+      { normal: { X: ["insert_mode", "delete_char_forward"] } },
+      ["3", "X", "Escape", "u"],
+    ],
+    [{ normal: { X: ["insert_mode", "kill_to_line_end"] } }, ["X", "a", "Escape"]],
+    [
+      { normal: { X: ["search_next", "delete_selection"] } },
+      ["/", "t", "Enter", "2", "X"],
+    ],
+    [
+      { normal: { X: ["move_next_word_start", "save_selection"] } },
+      ["X", "j", "j", "Ctrl-o"],
+    ],
+    [{ normal: { X: "repeat_last_motion" } }, ["f", "e", "X"]],
+    [{ normal: { X: ["indent", "toggle_comments", "unindent"] } }, ["X", "u"]],
+    [{ normal: { X: ["earlier", "later"] } }, ["d", "d", "X"]],
+    [{ normal: { X: ["goto_line", "delete_selection"] } }, ["2", "X"]],
+    [{ normal: { X: ["match_brackets", "surround_add"] } }, ["e", "X", "(", "d"]],
+    [{ normal: { X: ["paste_after", "paste_after"] } }, ["y", "X", "u"]],
+  ] as [HelixConfig["keys"], string[]][]
+).map(([bindings, keys]): Fixture => ({
+  text: "one two three\n  four five\nsix (seven)\n",
+  start: [1, 2],
+  keys,
+  bindings,
+}));
 
 const cases: Fixture[] = [
   ...binding,
@@ -2253,6 +2227,8 @@ if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   );
 }
 
+// Each capability in wdio.conf.ts runs its own part of the fixtures.
+const part = Number(process.env.WDIO_WORKER_ID!.split("-")[0]) % parts;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function offset(text: string, line: number, column: number) {
   const lines = text.split("\n");
@@ -2424,6 +2400,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
   }
 }
 
+/** Presses a key with its modifiers in one request, because there are many of them. */
 async function press(key: string) {
   if (key.startsWith("Paste:")) {
     await browser.execute((text) => {
@@ -2436,30 +2413,23 @@ async function press(key: string) {
     }, key.slice(6));
     return;
   }
-  if (key === "Shift-Tab") {
-    const action = browser.action("key").down(Key.Shift).down(Key.Tab);
-    await action.up(Key.Tab).up(Key.Shift).perform();
-    return;
-  }
-  if (key.startsWith("Alt-") || key.startsWith("Ctrl-")) {
-    const alt = key.startsWith("Alt-");
-    const special = alt ? Key.Alt : Key.Control;
-    const combination = key.slice(alt ? 4 : 5);
-    const shifted = combination.startsWith("Shift-");
-    const character = shifted ? combination.slice(6) : combination;
-    const target = browserKeys[character] ?? character;
-    const action = browser.action("key").down(special);
-    if (shifted) {
-      action.down(Key.Shift);
-    }
-    action.down(target).up(target);
-    if (shifted) {
-      action.up(Key.Shift);
-    }
-    await action.up(special).perform();
-  } else {
-    await browser.keys(browserKeys[key] ?? key);
-  }
+  const [, modifiers, name] = /^((?:(?:Alt|Ctrl|Shift)-)*)(.+)$/su.exec(key)!;
+  const keys = [
+    ...(modifiers.includes("Alt-") ? [Key.Alt] : []),
+    ...(modifiers.includes("Ctrl-") ? [Key.Control] : []),
+    ...(modifiers.includes("Shift-") ? [Key.Shift] : []),
+    browserKeys[name] ?? name,
+  ];
+  await browser.performActions([
+    {
+      type: "key",
+      id: "keyboard",
+      actions: [
+        ...keys.map((value) => ({ type: "keyDown", value })),
+        ...keys.reverse().map((value) => ({ type: "keyUp", value })),
+      ],
+    },
+  ]);
 }
 
 async function focusInWindow(
@@ -2730,7 +2700,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     }
   });
 
-  for (const fixture of cases) {
+  for (const fixture of cases.filter((_, index) => index % parts === part)) {
     const group = inserting.includes(fixture)
       ? "insert "
       : repeating.includes(fixture)
