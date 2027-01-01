@@ -50,5 +50,6 @@ The shared-core and CM5 adapter structure was inspired by
 
 ## License
 
-[MPL-2.0](./LICENSE). Contributions must follow the
-[DCO guide](./etc/CONTRIBUTING.md).
+[MPL-2.0](./LICENSE), as the original project by Roberto Vidal and [Helix](https://github.com/helix-editor/helix),
+whose code the WASM engine contains. Contributions must follow the
+[contribution guide](./etc/CONTRIBUTING.md).

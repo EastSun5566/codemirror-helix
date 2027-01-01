@@ -17,7 +17,7 @@
     "build": "rm -rf ./dist && tsc -p tsconfig.build.json && sh ./copy-wasm.sh",
     "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "prepack": "test -s dist/helix.wasm"
+    "prepack": "test -s dist/helix.wasm && test -s dist/licenses/rust.txt"
   },
   "files": [
     "dist",

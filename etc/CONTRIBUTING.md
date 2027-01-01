@@ -2,7 +2,9 @@
 
 You need to "sign off" your commits with `git commit -s` to indicate that you agree to the [Developer Certificate of Origin](https://developercertificate.org/), also reproduced in-tree [here](DCO.txt).
 
-Please be aware that, most likely, this forbids LLM-assisted contributions.
+LLM-assisted contributions are welcome. The sign-off still is yours: review and test the
+change, and only sign it if you can certify the DCO for all of it. Code adapted from another
+project, such as Helix, needs a comment that names its source and license.
 
 # Basic setup
 

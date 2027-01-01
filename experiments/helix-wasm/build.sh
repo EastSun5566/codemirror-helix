@@ -42,3 +42,4 @@ case "${HELIX_WASM_SYNTAX:-}" in
         ;;
 esac
 DISABLED_TS_BUILD=1 cargo build --locked --target "$target" --release "$@"
+node licenses.mjs "$target" "target/$target/release/licenses.txt"
