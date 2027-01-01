@@ -36,5 +36,12 @@
     "type": "git",
     "url": "git+https://github.com/EastSun5566/codemirror-helix.git",
     "directory": "packages/codemirror-helix-cm6"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:"
   }
 }

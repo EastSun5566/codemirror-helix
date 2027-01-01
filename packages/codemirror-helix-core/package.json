@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "build": "rm -rf ./dist && tsc -p tsconfig.build.json && sh ./copy-wasm.sh",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "prepack": "test -s dist/helix.wasm && test -s dist/licenses/rust.txt"
   },
@@ -42,5 +42,8 @@
     "type": "git",
     "url": "git+https://github.com/EastSun5566/codemirror-helix.git",
     "directory": "packages/codemirror-helix-core"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
   }
 }

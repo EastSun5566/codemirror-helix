@@ -9,7 +9,12 @@ const run = (command, ...args) =>
 const { packages, resolve } = JSON.parse(
   run(
     "cargo",
-    ...["metadata", "--locked", "--format-version", "1", "--filter-platform", target],
+    "metadata",
+    "--locked",
+    "--format-version",
+    "1",
+    "--filter-platform",
+    target,
   ),
 );
 const byId = new Map(packages.map((crate) => [crate.id, crate]));

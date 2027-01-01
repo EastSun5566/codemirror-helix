@@ -8,23 +8,25 @@ project, such as Helix, needs a comment that names its source and license.
 
 # Basic setup
 
-With Node.js and `npm` installed:
+With the Node.js version in `.node-version` and [pnpm](https://pnpm.io) installed:
 
 ```bash
 # Install dependencies
-npm i
+pnpm install
 
 # Run the demo playground (with livereloading)
-npm run demo
+pnpm run demo
 
 # Build the package
-npm run build
+pnpm run build
 
 # Run the test suite
 # (you need to run a build before)
-npm test
+pnpm test
 
 # Format the source code
-npx prettier . --write
+pnpm run format
 
+# Lint it
+pnpm run lint
 ```

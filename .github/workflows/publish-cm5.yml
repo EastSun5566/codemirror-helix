@@ -18,14 +18,15 @@ jobs:
       HELIX_WASM_SYNTAX: ${{ startsWith(github.ref_name, 'wasm-v') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .node-version
           registry-url: https://registry.npmjs.org
-          cache: npm
+          cache: pnpm
       - name: Use an npm version that supports trusted publishing
         run: npm install --global npm@11.21.1
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
       - if: startsWith(github.ref_name, 'wasm-v')
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
@@ -38,17 +39,17 @@ jobs:
           sudo apt-get install -y expect
           sh experiments/helix-wasm/build.sh
           sh experiments/helix-wasm/build-native.sh
-      - run: npm run lint
-      - run: npm run build:lib
-      - run: npm run test:core
-      - run: npm run test:cm5
+      - run: pnpm run lint
+      - run: pnpm run build:lib
+      - run: pnpm run test:core
+      - run: pnpm run test:cm5
       - if: startsWith(github.ref_name, 'wasm-v')
-        run: npm run test:wasm
+        run: pnpm run test:wasm
         env:
           HELIX_PARITY_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native/target/debug/hx
           HELIX_SMOKE_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native-hx
           HELIX_RUNTIME: ${{ github.workspace }}/experiments/helix-wasm/target/native/runtime
-      - run: npm run test:package
+      - run: pnpm run test:package
       - name: Validate synchronized versions and tag
         run: node .github/scripts/check-release.mjs "${GITHUB_REF_NAME}"
       - name: Confirm package names are not unexpectedly occupied
@@ -61,8 +62,8 @@ jobs:
           else
             DIST_TAG=latest
           fi
-          npm publish --workspace=codemirror-helix-core --access public --provenance --tag "$DIST_TAG"
-          npm publish --workspace=codemirror-helix-cm5 --access public --provenance --tag "$DIST_TAG"
+          npm publish ./packages/codemirror-helix-core --access public --provenance --tag "$DIST_TAG"
+          npm publish ./packages/codemirror-helix-cm5 --access public --provenance --tag "$DIST_TAG"
           if [[ "$GITHUB_REF_NAME" == wasm-v* ]]; then
-            npm publish --workspace=@eastsun5566/codemirror-helix-cm6 --access public --provenance --tag alpha
+            npm publish ./packages/codemirror-helix-cm6 --access public --provenance --tag alpha
           fi

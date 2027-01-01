@@ -1,0 +1,31 @@
+{
+  "name": "helix-wasm-preview",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "node --test test/*.test.mjs && wdio run ./wdio.conf.ts"
+  },
+  "dependencies": {
+    "@codemirror/commands": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
+    "@eastsun5566/codemirror-helix-cm6": "0.2.0-alpha.1",
+    "codemirror": "catalog:",
+    "codemirror-helix-cm5": "0.2.0-alpha.1",
+    "codemirror-helix-core": "0.2.0-alpha.1"
+  },
+  "devDependencies": {
+    "@wdio/cli": "catalog:",
+    "@wdio/globals": "catalog:",
+    "@wdio/local-runner": "catalog:",
+    "@wdio/mocha-framework": "catalog:",
+    "@wdio/spec-reporter": "catalog:",
+    "@wdio/types": "catalog:",
+    "vite": "catalog:",
+    "webdriverio": "catalog:"
+  }
+}

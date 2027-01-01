@@ -32,13 +32,13 @@ npm install codemirror@5 codemirror-helix-cm5
 ## Development
 
 ```sh
-npm ci
-npm run lint
-npm run build
-npm test
+pnpm install
+pnpm run lint
+pnpm run build
+pnpm test
 ```
 
-Run `npm run demo` for CM6 or `npm run demo:cm5` for CM5.
+Run `pnpm run demo` for CM6 or `pnpm run demo:cm5` for CM5.
 
 See the [WASM preview](./experiments/helix-wasm) for local setup and parity tests
 against native Helix.

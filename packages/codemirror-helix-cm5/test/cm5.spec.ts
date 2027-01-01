@@ -279,5 +279,3 @@ describe("codemirror-helix-cm5", () => {
     });
   }
 });
-
-export {};

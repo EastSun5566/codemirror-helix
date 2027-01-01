@@ -44,7 +44,7 @@ execFileSync(
     ...tarballs,
     "codemirror@5.65.21",
     "@types/codemirror@5.60.17",
-    "typescript@6.0.3",
+    "typescript@7.0.2",
   ],
   { cwd: consumerDirectory, stdio: "inherit" },
 );

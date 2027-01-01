@@ -8,10 +8,10 @@ The WASM lockfile retains the native Helix versions of the editing dependencies,
 including the regex and Unicode segmentation libraries.
 
 ```sh
-npm ci
+pnpm install
 rustup target add wasm32-unknown-unknown
-npm run build:wasm
-npx --no-install vite experiments/helix-wasm
+pnpm run build:wasm
+pnpm --filter helix-wasm-preview run dev
 ```
 
 Try `2wd`, `wdp`, or `wdu` in either editor. The preview includes the motions,
@@ -113,10 +113,10 @@ CI=1 \
   HELIX_RUNTIME="$WASM_DIR/target/native/runtime" \
   HELIX_PARITY_HX="$WASM_DIR/target/native/target/debug/hx" \
   HELIX_SMOKE_HX="$WASM_DIR/target/native-hx" \
-  npm run test:wasm
+  pnpm run test:wasm
 ```
 
-With `hx 25.07.1` on PATH, `npm run test:wasm` can also run using observable
+With `hx 25.07.1` on PATH, `pnpm run test:wasm` can also run using observable
 terminal results. The native probe adds exact range, primary index and register
 comparison.
 
@@ -130,7 +130,7 @@ CI and the WASM alpha release workflow use this build.
 ```sh
 rustup target add wasm32-wasip1
 export HELIX_WASM_SYNTAX=1
-npm run build:wasm
+pnpm run build:wasm
 sh experiments/helix-wasm/build-native.sh
 ```
 

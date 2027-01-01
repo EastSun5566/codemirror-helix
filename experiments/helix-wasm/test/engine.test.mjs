@@ -602,7 +602,7 @@ test("shell commands run for one selection after the other", async () => {
     onPrompt: (request) => prompts.push(request),
     async shell(command, input) {
       calls.push([command, input]);
-      await null;
+      await Promise.resolve();
       return output(input);
     },
   });

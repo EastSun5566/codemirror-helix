@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run of the previous one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   dco:
     if: github.event_name == 'pull_request'
@@ -29,32 +34,61 @@ jobs:
       HELIX_WASM_SYNTAX: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint
+      - run: pnpm run typecheck
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: "0.17.1"
           use-cache: false
       - run: rustup target add wasm32-unknown-unknown wasm32-wasip1
-      - run: sudo apt-get update && sudo apt-get install -y expect
       - name: Build both Helix WASM variants
         run: |
           HELIX_WASM_SYNTAX='' sh experiments/helix-wasm/build.sh
           sh experiments/helix-wasm/build.sh
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npm run test:core
-      - run: npm run test:cm5
-      - run: npm run test:cm6
-      - run: sh experiments/helix-wasm/build-native.sh
-      - run: npm run test:wasm
+      - run: pnpm run build
+      - run: pnpm run test:core
+      - run: pnpm run test:cm5
+      - run: pnpm run test:cm6
+      - run: pnpm run pack:check
+      - run: pnpm run test:package
+
+  parity:
+    runs-on: ubuntu-latest
+    env:
+      HELIX_WASM_SYNTAX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: "0.17.1"
+          use-cache: false
+      - run: rustup target add wasm32-wasip1
+      - run: sudo apt-get update && sudo apt-get install -y expect
+      - run: pnpm run build:wasm
+      - id: native
+        uses: actions/cache@v4
+        with:
+          path: |
+            experiments/helix-wasm/target/native-hx
+            experiments/helix-wasm/target/native/runtime
+            experiments/helix-wasm/target/native/target/debug/hx
+          key: native-hx-${{ runner.os }}-${{ hashFiles('experiments/helix-wasm/*.sh', 'experiments/helix-wasm/*.patch') }}
+      - if: steps.native.outputs.cache-hit != 'true'
+        run: sh experiments/helix-wasm/build-native.sh
+      - run: pnpm run test:wasm
         env:
           HELIX_PARITY_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native/target/debug/hx
           HELIX_SMOKE_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native-hx
           HELIX_RUNTIME: ${{ github.workspace }}/experiments/helix-wasm/target/native/runtime
-      - run: npm run pack:check
-      - run: npm run test:package
