@@ -7,6 +7,8 @@ import {
   type HelixConfig,
   type HelixEditorAdapter,
   type HelixExternalCommand,
+  type HelixEngineOptions,
+  type HelixEngine,
   type HelixMode,
   type HelixPromptRequest,
   type HelixSelection,
@@ -14,12 +16,14 @@ import {
   type HelixStatusEvent,
   previousGraphemeBreak,
 } from "codemirror-helix-core";
+import { normalizeHelixKey } from "codemirror-helix-core/wasm";
 
 export type {
   HelixCommandDefinition,
   HelixConfig,
   HelixExternalCommand,
   HelixMode,
+  HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
 } from "codemirror-helix-core";
@@ -47,30 +51,6 @@ export interface HelixCm5Controller {
 
 const directEditOrigins = new Set(["+input", "+delete", "paste", "cut"]);
 
-function normalizeKey(event: KeyboardEvent): string {
-  let key = event.key;
-  if (key === " ") {
-    key = "Space";
-  }
-  if (key === "Esc") {
-    key = "Escape";
-  }
-  const modifiers: string[] = [];
-  if (event.ctrlKey) {
-    modifiers.push("Ctrl");
-  }
-  if (event.altKey) {
-    modifiers.push("Alt");
-  }
-  if (event.metaKey) {
-    modifiers.push("Meta");
-  }
-  if (event.shiftKey && key.length > 1) {
-    modifiers.push("Shift");
-  }
-  return modifiers.length > 0 ? `${modifiers.join("-")}-${key}` : key;
-}
-
 function createPanel(editor: CodeMirror.Editor) {
   const wrapper = editor.getWrapperElement();
   const panel = document.createElement("div");
@@ -86,12 +66,15 @@ function createPanel(editor: CodeMirror.Editor) {
   message.setAttribute("aria-live", "polite");
   message.setAttribute("aria-atomic", "true");
 
+  const recording = document.createElement("span");
+  recording.className = "cm-helix-recording";
+
   const promptHost = document.createElement("div");
   promptHost.className = "cm-helix-prompt-host";
-  panel.append(mode, message, promptHost);
+  panel.append(mode, message, promptHost, recording);
   wrapper.append(panel);
 
-  function showPrompt(request: HelixPromptRequest) {
+  function showPrompt(request: HelixPromptRequest, selectText: boolean) {
     promptHost.replaceChildren();
     const form = document.createElement("form");
     form.className = "cm-helix-prompt";
@@ -115,8 +98,24 @@ function createPanel(editor: CodeMirror.Editor) {
       }
     };
     input.addEventListener("input", () => request.onInput(input.value));
+    const history = request.history ?? [];
+    let entry: number | undefined;
     input.addEventListener("keydown", (event) => {
       event.stopPropagation();
+      const key = normalizeHelixKey(event);
+      const older = key === "ArrowUp" || key === "Ctrl-p";
+      if ((older || key === "ArrowDown" || key === "Ctrl-n") && !event.isComposing) {
+        event.preventDefault();
+        if (history.length) {
+          // As in hx, going forward first starts at the oldest entry.
+          entry = older
+            ? Math.min((entry ?? -1) + 1, history.length - 1)
+            : Math.max((entry ?? history.length) - 1, 0);
+          input.value = history[entry];
+          request.onInput(input.value, true);
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         request.onCancel();
@@ -129,7 +128,9 @@ function createPanel(editor: CodeMirror.Editor) {
       close();
     });
     input.focus();
-    input.select();
+    if (selectText) {
+      input.select();
+    }
   }
 
   return {
@@ -139,6 +140,9 @@ function createPanel(editor: CodeMirror.Editor) {
     },
     setMessage(value: string) {
       message.textContent = value;
+    },
+    setRecording(register?: string) {
+      recording.textContent = register === undefined ? "" : `[${register}]`;
     },
     showPrompt,
     destroy() {
@@ -151,6 +155,21 @@ export function helix(
   editor: CodeMirror.Editor,
   options: HelixCm5Options = {},
 ): HelixCm5Controller {
+  return attachHelix(editor, options, createHelixEngine);
+}
+
+/** @internal */
+interface Cm5EditorAdapter extends HelixEditorAdapter {
+  applyChanges(changes: readonly HelixChange[], origin?: string): void;
+  showRecording(register: string | undefined): void;
+}
+
+/** @internal */
+export function attachHelix(
+  editor: CodeMirror.Editor,
+  options: HelixCm5Options,
+  createEngine: (adapter: Cm5EditorAdapter, options: HelixEngineOptions) => HelixEngine,
+): HelixCm5Controller {
   const wrapper = editor.getWrapperElement();
   const originalTheme = editor.getOption("theme");
   const originalSelectionsMayTouch = editor.getOption("selectionsMayTouch");
@@ -158,6 +177,10 @@ export function helix(
   const hadRootClass = wrapper.classList.contains("cm-helix");
   const hadFatCursorClass = wrapper.classList.contains("cm-fat-cursor");
   const panel = createPanel(editor);
+  const clearMessage = () => panel.setMessage("");
+  // As in hx, any input clears the last message, so listen before the engine reports one.
+  editor.on("mousedown", clearMessage);
+  editor.on("paste", clearMessage);
   let mutationDepth = 0;
   let destroyed = false;
 
@@ -172,7 +195,7 @@ export function helix(
     }
   }
 
-  const adapter: HelixEditorAdapter = {
+  const adapter: Cm5EditorAdapter = {
     getDocument: () => editor.getValue(),
     getSelections: () =>
       editor.listSelections().map((selection) => ({
@@ -205,7 +228,7 @@ export function helix(
         Math.max(0, Math.min(selections.length - 1, mainIndex)),
       );
     },
-    applyChanges(changes: readonly HelixChange[]) {
+    applyChanges(changes, origin = "+helix") {
       mutate(() => {
         editor.operation(() => {
           for (const change of [...changes].sort((a, b) => b.from - a.from)) {
@@ -213,7 +236,7 @@ export function helix(
               change.insert,
               editor.posFromIndex(change.from),
               editor.posFromIndex(change.to),
-              "+helix",
+              origin,
             );
           }
         });
@@ -310,17 +333,18 @@ export function helix(
       )(start, amount, "line", goal);
       return { offset: editor.indexFromPos(position), goalColumn: goal };
     },
+    showRecording: panel.setRecording,
     getHistory: () => editor.getHistory(),
     setHistory: (history) => editor.setHistory(history),
   };
 
-  const engine = createHelixEngine(adapter, {
+  const engine = createEngine(adapter, {
     config: options.config,
     init: options.init,
     globalInit: options.globalInit,
     commands: options.commands,
     externalCommands: options.externalCommands,
-    onPrompt: panel.showPrompt,
+    onPrompt: (request) => panel.showPrompt(request, createEngine === createHelixEngine),
     onStatus(event) {
       if (event.type === "mode") {
         panel.setMode(event.mode);
@@ -332,6 +356,8 @@ export function helix(
   });
 
   wrapper.classList.add("cm-helix");
+  // The panel takes some of the height that CodeMirror measured.
+  editor.refresh();
   panel.setMode(engine.getMode());
 
   const localKeyMap: CodeMirror.KeyMap = {
@@ -345,11 +371,22 @@ export function helix(
     if (
       destroyed ||
       event.defaultPrevented ||
+      event.isComposing ||
       panel.element.contains(event.target as Node)
     ) {
       return;
     }
-    const handled = engine.handleKey(normalizeKey(event));
+    const key = normalizeHelixKey(event);
+    // A terminal does not report a lone modifier or keys such as Cmd-C.
+    if (!/(^|-)((Shift|Control|Alt|Meta)$|Meta-)/u.test(key)) {
+      clearMessage();
+    }
+    const handled = engine.handleKey(key);
+    if (!handled && event.metaKey && engine.getMode() !== "insert") {
+      // Keep browser shortcuts such as Cmd-C without running an editor command.
+      (event as KeyboardEvent & { codemirrorIgnore?: boolean }).codemirrorIgnore = true;
+      return;
+    }
     if (handled || engine.getMode() !== "insert") {
       event.preventDefault();
       event.stopPropagation();
@@ -387,6 +424,8 @@ export function helix(
         return;
       }
       destroyed = true;
+      editor.off("mousedown", clearMessage);
+      editor.off("paste", clearMessage);
       editor.off("keydown", onKeyDown);
       editor.off("beforeChange", onBeforeChange);
       editor.removeKeyMap(localKeyMap);

@@ -8,10 +8,10 @@
     "build": "vite build"
   },
   "dependencies": {
-    "codemirror": "5.65.21",
-    "codemirror-helix-cm5": "0.1.2"
+    "codemirror": "catalog:",
+    "codemirror-helix-cm5": "0.2.0-alpha.1"
   },
   "devDependencies": {
-    "vite": "^7.3.7"
+    "vite": "catalog:"
   }
 }

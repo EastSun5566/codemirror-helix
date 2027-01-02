@@ -72,6 +72,7 @@ import {
   readSyncRegister,
   defaultYankRegister,
 } from "./state";
+import type { HelixCommandLine, HelixTypableCommand } from "codemirror-helix-core/wasm";
 import { CommandPanel, panelStyles, panelTheme, statusPanel } from "./panels";
 import {
   MODE_EFF,
@@ -1656,10 +1657,16 @@ const endlineCursorWidget = Decoration.widget({
   side: 1,
 });
 
-function drawCursorMark(selection: EditorSelection, doc: Text) {
-  const headSelections = selection.ranges.map((range) =>
-    internalSelToCM(EditorSelection.cursor(cmSelToInternal(range, doc).head), doc),
-  );
+function drawCursorMark(selection: EditorSelection, doc: Text, wasm = false) {
+  const headSelections = selection.ranges.map((range) => {
+    const head =
+      wasm && range.head > range.anchor
+        ? nextClusterBreak(doc, range.head, false)
+        : wasm
+          ? range.head
+          : cmSelToInternal(range, doc).head;
+    return internalSelToCM(EditorSelection.cursor(head), doc);
+  });
 
   const decorations: Range<Decoration>[] = [];
 
@@ -1755,7 +1762,7 @@ const expectingInputHandler = EditorView.inputHandler.from(
 const modeUpdateListener = EditorView.updateListener.of((viewUpdate) => {
   const { state, startState } = viewUpdate;
 
-  const panel = getPanel(viewUpdate.view, statusPanel) as ReturnType<typeof statusPanel>;
+  const panel = getStatusPanel(viewUpdate.view);
 
   const mode = state.field(modeField);
   // if helix was no enabled before (when using compartments) this could throw
@@ -1780,12 +1787,12 @@ const modeUpdateListener = EditorView.updateListener.of((viewUpdate) => {
 const helixKeymap = keymap.of(toCodemirrorKeymap(helixCommandBindings));
 
 type ExternalCommand =
-  | "file_picker"
-  | "buffer_picker"
+  | Exclude<import("codemirror-helix-core").HelixHostCommand, "global_search">
   | ":buffer-next"
   | ":buffer-previous";
 
-type ExternalActionHandler = () => CommandPanelMessage | void;
+/** The WASM engine passes the count that was typed before the keys. */
+type ExternalActionHandler = (count?: number) => CommandPanelMessage | void;
 
 export type CommandPanelMessage = {
   message: string;
@@ -2107,6 +2114,57 @@ function changeTheme(view: EditorView, theme: string, notify = true) {
  * It provides Helix-like keybindings, plus two panels to emulate the statusline and the commandline.
  */
 export function helix(options: Options = {}): Extension {
+  return helixExtensions(options, false);
+}
+
+/** @internal */
+export function helixPresentation(options: Options): Extension {
+  return helixExtensions(options, true);
+}
+
+/** @internal */
+export function showHelixMessage(view: EditorView, message: CommandPanelMessage) {
+  getCommandPanel(view).showMessage(message);
+}
+
+/** @internal */
+export function openHelixCommandPanel(
+  view: EditorView,
+  run: HelixCommandLine,
+  text: string,
+  commands: readonly HelixTypableCommand[],
+) {
+  getCommandPanel(view).showCommandInput(run, text, commands);
+}
+
+/** @internal */
+export function submitHelixCommand(
+  view: EditorView,
+  run: HelixCommandLine,
+  text: string,
+) {
+  getCommandPanel(view).submitCommand(run, text);
+}
+
+/** @internal */
+export function runBoundHelixCommand(view: EditorView, line: string) {
+  getCommandPanel(view).runBoundCommand(line);
+}
+
+/** @internal */
+export function showHelixRecording(view: EditorView, register: string | undefined) {
+  getStatusPanel(view).setRecording(register);
+}
+
+/** @internal */
+export function openHelixPrompt(
+  view: EditorView,
+  prompt: import("codemirror-helix-core").HelixPromptRequest,
+) {
+  getCommandPanel(view).showWasmPrompt(prompt);
+}
+
+function helixExtensions(options: Options, wasm: boolean): Extension {
   const cursorShape = options?.config?.["editor.cursor-shape.insert"] ?? "block";
 
   const globalState = options.globalInit ?? options.init;
@@ -2201,7 +2259,7 @@ export function helix(options: Options = {}): Extension {
           }),
         ]
       : []),
-    helixKeymap,
+    ...(wasm ? [] : [helixKeymap]),
     modeField,
     initialHistory ? historyField.init(() => initialHistory) : historyField,
     initialRegisters ? registersField.init(() => initialRegisters) : registersField,
@@ -2214,9 +2272,9 @@ export function helix(options: Options = {}): Extension {
         modeState.type === ModeType.Insert ? undefined : modeState.register;
       return state.field(registersField)[register ?? "/"]?.toString();
     }),
-    unhandledCommandsFilter,
-    selectByClickFilter,
-    expectingInputHandler,
+    ...(wasm
+      ? []
+      : [unhandledCommandsFilter, selectByClickFilter, expectingInputHandler]),
     defaultYankRegister.of(options.config?.["editor.default-yank-register"] ?? `"`),
     EditorState.allowMultipleSelections.of(true),
     EditorState.transactionFilter.from(syntaxHistoryField, ({ selections }) =>
@@ -2237,7 +2295,7 @@ export function helix(options: Options = {}): Extension {
         return Decoration.set([]);
       }
 
-      return drawCursorMark(state.selection, state.doc);
+      return drawCursorMark(state.selection, state.doc, wasm);
     }),
     modeUpdateListener,
     showPanel.of(statusPanel),
@@ -2246,7 +2304,9 @@ export function helix(options: Options = {}): Extension {
     ViewPlugin.define((view) => {
       view.scrollDOM.classList.add("cm-hx-block-cursor");
 
-      fixInitialSelection(view);
+      if (!wasm) {
+        fixInitialSelection(view);
+      }
 
       return {
         update(update) {
@@ -2436,6 +2496,10 @@ export function helix(options: Options = {}): Extension {
 
 function commandPanel(view: EditorView) {
   return new CommandPanel(view, commands, (mode) => startSearch(view, mode));
+}
+
+function getStatusPanel(view: EditorView) {
+  return getPanel(view, statusPanel) as ReturnType<typeof statusPanel>;
 }
 
 function getCommandPanel(view: EditorView) {

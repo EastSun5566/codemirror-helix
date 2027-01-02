@@ -8,7 +8,7 @@ const testRoot = fileURLToPath(new URL("./test", import.meta.url));
 export const config: Options.Testrunner = {
   runner: "local",
   specs: ["./test/*.spec.ts"],
-  maxInstances: process.env.CI ? 1 : 4,
+  maxInstances: 4,
   capabilities: [
     {
       browserName: "chrome",

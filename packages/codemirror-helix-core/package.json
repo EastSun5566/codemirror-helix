@@ -1,6 +1,6 @@
 {
   "name": "codemirror-helix-core",
-  "version": "0.1.2",
+  "version": "0.2.0-alpha.1",
   "type": "module",
   "license": "MPL-2.0",
   "author": "Roberto Vidal",
@@ -14,9 +14,10 @@
     "keybindings"
   ],
   "scripts": {
-    "build": "rm -rf ./dist && tsc -p tsconfig.build.json",
-    "test": "npm run build && node --test test/*.test.mjs",
-    "typecheck": "tsc -p tsconfig.json"
+    "build": "rm -rf ./dist && tsc -p tsconfig.build.json && sh ./copy-wasm.sh",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "prepack": "test -s dist/helix.wasm && test -s dist/licenses/rust.txt"
   },
   "files": [
     "dist",
@@ -29,12 +30,20 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./wasm": {
+      "types": "./dist/wasm.d.ts",
+      "import": "./dist/wasm.js"
+    },
+    "./helix.wasm": "./dist/helix.wasm"
   },
   "sideEffects": false,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/EastSun5566/codemirror-helix.git",
     "directory": "packages/codemirror-helix-core"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
   }
 }

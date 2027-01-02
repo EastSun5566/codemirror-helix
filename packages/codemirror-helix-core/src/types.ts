@@ -22,9 +22,24 @@ export interface HelixSnapshot {
   history?: unknown;
 }
 
+/**
+ * A command in an hx config: the name of a static command such as `move_line_down`, a command
+ * line such as `:write`, or the keys of a macro such as `@x<A-d>`.
+ */
+export type HelixKeyCommand = string;
+
+/** Keys as an hx config names them, such as `C-s`, `ret` or `A-minus`. */
+export interface HelixKeyBindings {
+  [key: string]: HelixKeyCommand | readonly HelixKeyCommand[] | HelixKeyBindings;
+}
+
 export interface HelixConfig {
+  /** The `[keys]` section of an hx config, which the WASM engine adds to the default keys. */
+  keys?: Partial<Record<HelixMode, HelixKeyBindings>>;
   "editor.default-yank-register"?: string;
+  "editor.language"?: string;
   "editor.line-number"?: "absolute" | "relative";
+  "editor.scrolloff"?: number;
   [key: string]: unknown;
 }
 
@@ -34,10 +49,13 @@ export type HelixStatusEvent =
   | { type: "error"; message: string };
 
 export interface HelixPromptRequest {
-  kind: "command" | "search" | "selection-search" | "global-search";
+  kind: "command" | "search" | "selection-search" | "global-search" | "shell";
   label: string;
   initialValue: string;
-  onInput(value: string): void;
+  /** Earlier entries from the newest, which the arrow keys go through. */
+  history?: readonly string[];
+  /** `recalled` marks a value from the history. */
+  onInput(value: string, recalled?: boolean): void;
   onSubmit(value: string): void;
   onCancel(): void;
 }
@@ -62,12 +80,108 @@ export type HelixExternalCommand = (
   args: readonly string[],
 ) => boolean | void | Promise<boolean | void>;
 
+/** Commands of the WASM engine that only the host can run, by their name in hx. */
+export type HelixHostCommand =
+  // Space
+  | "file_picker"
+  | "file_picker_in_current_directory"
+  | "file_picker_in_current_buffer_directory"
+  | "file_explorer"
+  | "file_explorer_in_current_buffer_directory"
+  | "file_explorer_in_current_directory"
+  | "buffer_picker"
+  | "jumplist_picker"
+  | "symbol_picker"
+  | "workspace_symbol_picker"
+  | "diagnostics_picker"
+  | "workspace_diagnostics_picker"
+  | "changed_file_picker"
+  | "code_action"
+  | "last_picker"
+  | "global_search"
+  | "hover"
+  | "signature_help"
+  | "rename_symbol"
+  | "select_references_to_symbol_under_cursor"
+  | "command_palette"
+  // g
+  | "goto_file"
+  | "goto_definition"
+  | "goto_declaration"
+  | "goto_type_definition"
+  | "goto_reference"
+  | "goto_implementation"
+  | "goto_last_accessed_file"
+  | "goto_last_modified_file"
+  | "goto_next_buffer"
+  | "goto_previous_buffer"
+  // [ and ]
+  | "goto_next_diag"
+  | "goto_prev_diag"
+  | "goto_first_diag"
+  | "goto_last_diag"
+  | "goto_next_change"
+  | "goto_prev_change"
+  | "goto_first_change"
+  | "goto_last_change"
+  // Space w and Ctrl-w
+  | "rotate_view"
+  | "rotate_view_reverse"
+  | "hsplit"
+  | "vsplit"
+  | "transpose_view"
+  | "goto_file_hsplit"
+  | "goto_file_vsplit"
+  | "wclose"
+  | "wonly"
+  | "jump_view_left"
+  | "jump_view_down"
+  | "jump_view_up"
+  | "jump_view_right"
+  | "swap_view_left"
+  | "swap_view_down"
+  | "swap_view_up"
+  | "swap_view_right"
+  | "hsplit_new"
+  | "vsplit_new"
+  // Space G
+  | "dap_launch"
+  | "dap_restart"
+  | "dap_toggle_breakpoint"
+  | "dap_continue"
+  | "dap_pause"
+  | "dap_step_in"
+  | "dap_step_out"
+  | "dap_next"
+  | "dap_variables"
+  | "dap_terminate"
+  | "dap_edit_condition"
+  | "dap_edit_log"
+  | "dap_switch_thread"
+  | "dap_switch_stack_frame"
+  | "dap_enable_exceptions"
+  | "dap_disable_exceptions"
+  // = and Ctrl-x in Insert mode
+  | "format_selections"
+  | "completion";
+
+/**
+ * Runs a shell command for the WASM engine and returns its output, or throws if it fails.
+ * `input` is its standard input, which only `|`, `Alt-|` and `$` have.
+ */
+export type HelixShell = (
+  command: string,
+  input: string | undefined,
+) => string | Promise<string>;
+
 export interface HelixEngineOptions {
   config?: HelixConfig;
   init?: HelixSnapshot;
   globalInit?: HelixSnapshot;
   commands?: readonly HelixCommandDefinition[];
   externalCommands?: Record<string, HelixExternalCommand>;
+  /** Only the WASM engine has the commands that use it. */
+  shell?: HelixShell;
   onStatus?: (event: HelixStatusEvent) => void;
   onPrompt?: (request: HelixPromptRequest) => void;
 }

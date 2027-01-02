@@ -1,0 +1,6 @@
+[package]
+name = "libloading"
+version = "0.8.7"
+edition = "2024"
+license = "MPL-2.0"
+publish = false

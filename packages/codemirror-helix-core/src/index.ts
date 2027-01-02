@@ -21,9 +21,13 @@ export type {
   HelixEngineOptions,
   HelixExternalCommand,
   HelixMode,
+  HelixHostCommand,
+  HelixKeyBindings,
+  HelixKeyCommand,
   HelixPromptRequest,
   HelixScrollCommand,
   HelixSelection,
+  HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
 } from "./types.js";

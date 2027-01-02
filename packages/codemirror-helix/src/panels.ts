@@ -1,5 +1,6 @@
 import { EditorView, Panel } from "@codemirror/view";
 import { EditorSelection, type FacetReader, type Text } from "@codemirror/state";
+import type { HelixCommandLine, HelixTypableCommand } from "codemirror-helix-core/wasm";
 import type { CommandPanelMessage, TypableCommand } from "./lib";
 import {
   modeStatus,
@@ -82,6 +83,7 @@ export class CommandPanel implements Panel {
   private minorCommand: HTMLElement;
   private inputContainer: HTMLElement;
   private label: HTMLElement;
+  private inputLabel?: string;
   private message = false;
   private commandPopup: HTMLElement;
   private autocomplete: HTMLElement;
@@ -164,10 +166,73 @@ export class CommandPanel implements Panel {
     this.showInput(input, label);
   }
 
-  showCommandInput() {
-    const input = this.commandInput();
+  showCommandInput(
+    run?: HelixCommandLine,
+    text = "",
+    wasmCommands: readonly HelixTypableCommand[] = [],
+  ) {
+    const input = this.commandInput(run, wasmCommands);
+    input.value = text;
 
     this.showInput(input, ":");
+  }
+
+  /** Run a command line that a macro typed, without opening the input. */
+  submitCommand(run: HelixCommandLine, text: string) {
+    this.clearMessage();
+    const value = this.recallCommand(text);
+    if (!run("submit", value)) {
+      this.showMessage(this.runCommand(value));
+    }
+  }
+
+  /** Store the command, or find the last one if nothing was typed. */
+  private recallCommand(value: string) {
+    if (value) {
+      this.view.dispatch({ effects: yankEffect.of([":", [value]]) });
+      return value;
+    }
+    return readSyncRegister(this.view.state, ":")?.at(0)?.toString() ?? "";
+  }
+
+  /** Run a command line that a key is bound to, which hx does not add to the history. */
+  runBoundCommand(value: string) {
+    const message = this.runCommand(value);
+    if (message) {
+      this.showMessage(message);
+    }
+  }
+
+  private runCommand(value: string): CommandPanelMessage | void {
+    const [cmd, ...args] = value.trimEnd().split(/ +/);
+    if (!cmd) {
+      return;
+    }
+    const command = this.view.state
+      .facet(this.commandFacet)
+      .find((command) => command.name === cmd || command.aliases?.includes(cmd));
+    return command
+      ? command.handler(this.view, args)
+      : { message: `no such command: '${cmd}'`, error: true };
+  }
+
+  showWasmPrompt(request: import("codemirror-helix-core").HelixPromptRequest) {
+    const input = this.createInput({
+      onInput: request.onInput,
+      onClose: (commit, value) => {
+        this.closeInput(true, false);
+        if (commit) {
+          request.onSubmit(value);
+        } else {
+          request.onCancel();
+        }
+      },
+      getHistory: () => [...(request.history ?? [])].reverse(),
+      onHistory: (value) => request.onInput(value, true),
+      getPopup: () => ({ options: [] }),
+    });
+    input.value = request.initialValue;
+    this.showInput(input, request.label);
   }
 
   showMinor(command: ModeState) {
@@ -175,6 +240,7 @@ export class CommandPanel implements Panel {
   }
 
   private showInput(input: HTMLElement, label: string) {
+    this.inputLabel = label;
     this.label.textContent = label;
     $style(this.label, { color: "" });
 
@@ -192,9 +258,11 @@ export class CommandPanel implements Panel {
     onKeyDown,
     getPopup,
     getHistory,
+    onHistory,
     accept,
   }: {
     onInput: (value: string) => void;
+    onHistory?: (value: string) => void;
     onClose: (commit: boolean, value: string) => void;
     onKeyDown?: (event: KeyboardEvent) => void;
     getPopup: (value: string) => { help?: string; options: string[] };
@@ -300,6 +368,7 @@ export class CommandPanel implements Panel {
 
           input.value = value;
           input.selectionStart = value.length;
+          onHistory?.(value);
         }
       }
     });
@@ -307,8 +376,18 @@ export class CommandPanel implements Panel {
     return input;
   }
 
-  private commandInput() {
+  private commandInput(
+    run: HelixCommandLine | undefined,
+    wasmCommands: readonly HelixTypableCommand[],
+  ) {
     const { view } = this;
+    const commands: (HelixTypableCommand | TypableCommand)[] = [
+      ...wasmCommands,
+      // Helix runs its own command if both define one.
+      ...view.state
+        .facet(this.commandFacet)
+        .filter(({ name }) => !wasmCommands.some((command) => command.name === name)),
+    ];
 
     const initialSelection = view.state.selection;
     const initialScroll = view.scrollSnapshot();
@@ -321,6 +400,7 @@ export class CommandPanel implements Panel {
     const input = this.createInput({
       placeholder: readSyncRegister(view.state, ":")?.at(0)?.toString(),
       getHistory: () => this.view.state.field(registersHistoryField)[":"],
+      onHistory: (value) => run?.("recall", value),
       onKeyDown(e) {
         if (e.isComposing) {
           return;
@@ -348,38 +428,26 @@ export class CommandPanel implements Panel {
         e.stopPropagation();
         e.preventDefault();
       },
-      onClose: (commit, value) => {
-        if (commit && value) {
-          view.dispatch({
-            effects: yankEffect.of([":", [value]]),
-          });
-        } else if (commit) {
-          value = readSyncRegister(view.state, ":")?.at(0)?.toString() ?? "";
+      onClose: (commit, typed) => {
+        const value = commit ? this.recallCommand(typed) : typed;
+
+        if (run) {
+          this.clearMessage();
+          if (run(commit ? "submit" : "cancel", value, typed)) {
+            this.closeInput(!this.message, false);
+            return;
+          }
         }
 
-        const [cmd, ...args] = value.trimEnd().split(/ +/);
-
-        if (commit && cmd) {
-          const commands = view.state.facet(this.commandFacet);
-
-          const command = commands.find(
-            (command) =>
-              command.name === cmd || command.aliases?.some((alias) => alias === cmd),
-          );
-
-          const result = command
-            ? command.handler(view, args)
-            : {
-                message: `no such command: '${cmd}'`,
-                error: true,
-              };
+        if (commit) {
+          const result = this.runCommand(value);
 
           if (result) {
-            this.showMessageAndCloseInput(result);
+            this.showMessageAndCloseInput(result, !run);
 
             return;
           }
-        } else if (!commit && isNumber(cmd)) {
+        } else if (!run && isNumber(value.trimEnd().split(/ +/)[0])) {
           view.dispatch({
             selection: initialSelection,
           });
@@ -391,9 +459,15 @@ export class CommandPanel implements Panel {
           });
         }
 
-        this.closeInput();
+        // As in hx, the next key already belongs to the editor.
+        this.closeInput(true, !run);
       },
       onInput: (value) => {
+        if (run) {
+          run("update", value);
+          return;
+        }
+
         const args = value.split(/ +/);
 
         const cmd = args.at(0);
@@ -427,7 +501,6 @@ export class CommandPanel implements Panel {
           return { options: [] };
         }
 
-        const commands = view.state.facet(this.commandFacet);
         const possibleCommands = commands.filter(
           (command) =>
             command.name.startsWith(cmd) ||
@@ -437,7 +510,7 @@ export class CommandPanel implements Panel {
           (command) => command.name === cmd || command.aliases?.includes(cmd),
         );
 
-        function commandToHelp(command: TypableCommand) {
+        function commandToHelp(command: HelixTypableCommand | TypableCommand) {
           let help = "";
 
           if (command) {
@@ -453,7 +526,12 @@ export class CommandPanel implements Panel {
 
         const help = command != null ? commandToHelp(command) : undefined;
 
-        if (args[1] != null && command && command.autocomplete) {
+        if (
+          args[1] != null &&
+          command &&
+          "autocomplete" in command &&
+          command.autocomplete
+        ) {
           const options = command.autocomplete(args.slice(1));
           return { options, help };
         } else {
@@ -496,9 +574,12 @@ export class CommandPanel implements Panel {
     this.label.textContent = message;
   }
 
-  private showMessageAndCloseInput(result?: void | CommandPanelMessage) {
+  private showMessageAndCloseInput(
+    result?: void | CommandPanelMessage,
+    deferFocus = true,
+  ) {
     this.showMessage(result);
-    this.closeInput(!result);
+    this.closeInput(!result, deferFocus);
   }
 
   hasMessage() {
@@ -508,8 +589,11 @@ export class CommandPanel implements Panel {
   clearMessage() {
     if (this.message) {
       this.message = false;
-      this.label.textContent = "";
-      $style(this.inputContainer, { visibility: "hidden" });
+      this.label.textContent = this.inputLabel ?? "";
+      $style(this.label, { color: "" });
+      $style(this.inputContainer, {
+        visibility: this.inputLabel === undefined ? "hidden" : "",
+      });
     }
   }
 
@@ -633,16 +717,19 @@ export class CommandPanel implements Panel {
     });
   }
 
-  private closeInput(hide = true) {
+  private closeInput(hide = true, deferFocus = true) {
+    this.inputLabel = undefined;
     this.inputContainer.removeChild(this.inputContainer.lastChild!);
 
     if (hide) {
       $style(this.inputContainer, { visibility: "hidden" });
     }
 
-    requestAnimationFrame(() => {
+    if (deferFocus) {
+      requestAnimationFrame(() => this.view.focus());
+    } else {
       this.view.focus();
-    });
+    }
   }
 }
 
@@ -658,6 +745,9 @@ export function statusPanel(view: EditorView) {
 
   const register = $el("span");
   dom.append(register);
+
+  const recording = $el("span");
+  dom.append(recording);
 
   const pos = $el("span");
 
@@ -677,6 +767,9 @@ export function statusPanel(view: EditorView) {
       mode.textContent = modeStr;
 
       register.textContent = activeRegister ? `reg=${activeRegister}` : "";
+    },
+    setRecording(name?: string) {
+      recording.textContent = name === undefined ? "" : `[${name}]`;
     },
     setLineCol,
   };

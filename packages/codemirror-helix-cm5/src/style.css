@@ -3,6 +3,39 @@
   --helix-panel-foreground: #f3f4f6;
   --helix-panel-muted: #aeb6c4;
   --helix-panel-accent: #9ece6a;
+  --helix-panel-height: 1.75rem;
+}
+
+/* The text area fills the wrapper, which hides what does not fit. Keep room for the panel
+   inside the height of the editor. */
+.CodeMirror.cm-helix {
+  box-sizing: border-box;
+  padding-bottom: var(--helix-panel-height);
+}
+
+.cm-helix > .CodeMirror-vscrollbar,
+.cm-helix > .CodeMirror-hscrollbar,
+.cm-helix > .CodeMirror-scrollbar-filler,
+.cm-helix > .CodeMirror-gutter-filler {
+  margin-bottom: var(--helix-panel-height);
+}
+
+/* CodeMirror sizes the scrollbar content for the whole wrapper. */
+.cm-helix > .CodeMirror-vscrollbar > div {
+  margin-top: calc(-1 * var(--helix-panel-height));
+}
+
+.cm-helix-jump-label {
+  position: relative;
+}
+
+.cm-helix-jump-label > span {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  color: #1f2430;
+  background: #9ece6a;
+  pointer-events: none;
 }
 
 .cm-helix-panel {
@@ -18,8 +51,11 @@
     Consolas,
     monospace;
   gap: 0.75rem;
-  min-height: 1.75rem;
-  padding: 0.25rem 0.5rem;
+  height: var(--helix-panel-height);
+  inset: auto 0 0;
+  padding: 0 0.5rem;
+  position: absolute;
+  z-index: 7;
 }
 
 .cm-helix-mode {
@@ -31,10 +67,19 @@
 .cm-helix-message {
   color: var(--helix-panel-muted);
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.cm-helix-prompt-host:empty {
+.cm-helix-prompt-host:empty,
+.cm-helix-recording:empty {
   display: none;
+}
+
+.cm-helix-recording {
+  color: var(--helix-panel-accent);
+  font-weight: 700;
 }
 
 .cm-helix-prompt {

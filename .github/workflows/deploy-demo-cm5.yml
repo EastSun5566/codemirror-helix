@@ -9,7 +9,9 @@ on:
       - "packages/codemirror-helix-cm5/**"
       - "packages/codemirror-helix-core/**"
       - "package.json"
-      - "package-lock.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".node-version"
   workflow_dispatch:
 
 permissions:
@@ -26,15 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          cache: npm
+          node-version-file: .node-version
+          cache: pnpm
       - uses: actions/configure-pages@v5
-      - run: npm ci
-      - run: npm run build --workspace=codemirror-helix-core
-      - run: npm run build --workspace=codemirror-helix-cm5
-      - run: npm run build --workspace=codemirror-helix-cm5-playground
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter codemirror-helix-core run build
+      - run: pnpm --filter codemirror-helix-cm5 run build
+      - run: pnpm --filter codemirror-helix-cm5-playground run build
       - uses: actions/upload-pages-artifact@v4
         with:
           path: apps/demo-cm5/dist

@@ -1,0 +1,39 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+  - "experiments/helix-wasm"
+
+# The packages depend on each other by version, so that npm can publish them as they are.
+linkWorkspacePackages: true
+
+# Only install what has been public for 30 days, and run no install scripts.
+minimumReleaseAge: 43200
+minimumReleaseAgeExclude:
+  - npm
+blockExoticSubdeps: true
+allowBuilds:
+  edgedriver: false
+  esbuild: false
+  fsevents: false
+  geckodriver: false
+
+overrides:
+  yauzl: 3.3.1
+
+# Versions that several packages share.
+catalog:
+  "@codemirror/commands": ^6.5.0
+  "@codemirror/language": ^6.10.1
+  "@codemirror/search": ^6.5.6
+  "@codemirror/state": ^6.6.0
+  "@codemirror/view": ^6.22.0
+  "@wdio/cli": ^9.33.1
+  "@wdio/globals": ^9.33.1
+  "@wdio/local-runner": ^9.33.1
+  "@wdio/mocha-framework": ^9.33.1
+  "@wdio/spec-reporter": ^9.33.1
+  "@wdio/types": ^9.33.1
+  webdriverio: ^9.33.1
+  codemirror: 5.65.21
+  typescript: ^7.0.2
+  vite: ^8.4.1

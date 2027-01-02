@@ -3,37 +3,28 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*",
-    "apps/*"
-  ],
   "scripts": {
-    "build": "npm run build:lib && npm run build -w codemirror-helix-cm6-playground && npm run build -w codemirror-helix-cm5-playground",
-    "build:lib": "npm run build -w codemirror-helix-core && npm run build -w codemirror-helix && npm run build -w codemirror-helix-cm5",
-    "demo": "npm run demo -w codemirror-helix",
-    "demo:cm5": "npm run dev -w codemirror-helix-cm5-playground",
-    "lint": "npm exec --no prettier -- --check . && npm exec --no eslint",
-    "test": "npm run test -w codemirror-helix-core && npm run test -w codemirror-helix-cm5 && npm run test -w codemirror-helix",
-    "test:core": "npm run test -w codemirror-helix-core",
-    "test:cm5": "npm run test -w codemirror-helix-cm5",
-    "test:cm6": "npm run test -w codemirror-helix",
+    "build": "pnpm -r run build",
+    "build:lib": "pnpm -r --filter \"./packages/*\" run build",
+    "build:wasm": "sh experiments/helix-wasm/build.sh && pnpm run build:lib",
+    "demo": "pnpm --filter codemirror-helix-cm6-playground run dev",
+    "demo:cm5": "pnpm --filter codemirror-helix-cm5-playground run dev",
+    "format": "oxfmt",
+    "lint": "oxfmt --check && oxlint",
+    "test": "pnpm run test:core && pnpm run test:cm5 && pnpm run test:cm6",
+    "test:core": "pnpm --filter codemirror-helix-core run test",
+    "test:cm5": "pnpm --filter codemirror-helix-cm5 run test",
+    "test:cm6": "pnpm --filter codemirror-helix run test",
     "test:package": "node .github/scripts/test-package.mjs",
-    "typecheck": "npm run build -w codemirror-helix-core && npm run typecheck -w codemirror-helix-core && npm run typecheck -w codemirror-helix && npm run typecheck -w codemirror-helix-cm5",
-    "pack:check": "npm pack -w codemirror-helix-core --dry-run && npm pack -w codemirror-helix-cm5 --dry-run"
+    "test:wasm": "pnpm --filter helix-wasm-preview run test",
+    "typecheck": "pnpm --filter codemirror-helix-core run build && pnpm -r run typecheck",
+    "pack:check": "pnpm -r --filter \"./packages/*\" --filter \"!codemirror-helix\" exec pnpm pack --dry-run"
   },
   "devDependencies": {
-    "@eslint/js": "^10.0.1",
-    "eslint": "^10.0.3",
-    "globals": "^17.4.0",
     "npm": "11.21.1",
-    "prettier": "^3.8.1",
-    "typescript": "^6.0.3",
-    "typescript-eslint": "^8.59.0"
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "vite": "catalog:"
   },
-  "overrides": {
-    "yauzl": "3.3.1"
-  },
-  "prettier": {
-    "printWidth": 90
-  }
+  "packageManager": "pnpm@12.25.1"
 }

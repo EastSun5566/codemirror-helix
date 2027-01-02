@@ -1,0 +1,56 @@
+--- a/helix-term/src/commands/typed.rs
++++ b/helix-term/src/commands/typed.rs
+@@ -2671,7 +2671,53 @@
+     ..Flag::DEFAULT
+ };
+ 
++fn wasm_parity_snapshot(
++    cx: &mut compositor::Context,
++    args: Args,
++    event: PromptEvent,
++) -> anyhow::Result<()> {
++    if event != PromptEvent::Validate {
++        return Ok(());
++    }
++    let output = std::env::var_os("HELIX_PARITY_OUTPUT")
++        .ok_or_else(|| anyhow::anyhow!("Missing HELIX_PARITY_OUTPUT"))?;
++    let editor = &*cx.editor;
++    let (view, doc) = current_ref!(editor);
++    let text = doc.text();
++    let selection = doc.selection(view.id);
++    let ranges = selection
++        .iter()
++        .map(|range| {
++            serde_json::json!({
++                "anchor": text.char_to_utf16_cu(range.anchor),
++                "head": text.char_to_utf16_cu(range.head),
++            })
++        })
++        .collect::<Vec<_>>();
++    let register = (!args.is_empty()).then(|| args[0].chars().next()).flatten().unwrap_or('"');
++    let register = editor.registers.read(register, editor).map(|values| {
++        values.map(|value| value.into_owned()).collect::<Vec<_>>()
++    });
++    let snapshot = serde_json::json!({
++        "doc": text.to_string(),
++        "selections": ranges,
++        "mainIndex": selection.primary_index(),
++        "mode": format!("{:?}", editor.mode()).to_lowercase(),
++        "register": register,
++    });
++    std::fs::write(output, serde_json::to_vec(&snapshot)?)?;
++    Ok(())
++}
++
+ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
++    TypableCommand {
++        name: "wasm-parity",
++        aliases: &[],
++        doc: "Write a read-only editor snapshot for the WASM parity test.",
++        fun: wasm_parity_snapshot,
++        completer: CommandCompleter::none(),
++        signature: Signature::DEFAULT,
++    },
+     TypableCommand {
+         name: "quit",
+         aliases: &["q"],
