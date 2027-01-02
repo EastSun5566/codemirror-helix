@@ -1,16 +1,20 @@
-export { createHelixEngine } from "./engine.js";
 export {
-  clamp,
-  lineBounds,
-  nextGraphemeBreak,
-  offsetAtLine,
-  previousGraphemeBreak,
-  rangeFrom,
-  rangeTo,
-  wordBackward,
-  wordEnd,
-  wordForward,
-} from "./text.js";
+  createHelixEngine,
+  loadHelix,
+  type HelixRuntime,
+  type LoadHelixOptions,
+} from "./engine.js";
+export {
+  createHelixPanel,
+  helixJumpLabelElement,
+  isTerminalKey,
+  measureHelixWindow,
+  normalizeHelixKey,
+  scrollHelixPage,
+  systemClipboard,
+  type HelixPanel,
+} from "./dom.js";
+export { nextGraphemeBreak, previousGraphemeBreak } from "./text.js";
 export type {
   HelixChange,
   HelixCommandContext,
@@ -25,9 +29,10 @@ export type {
   HelixKeyBindings,
   HelixKeyCommand,
   HelixPromptRequest,
-  HelixScrollCommand,
   HelixSelection,
   HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
+  HelixTypableCommand,
+  HelixWindow,
 } from "./types.js";

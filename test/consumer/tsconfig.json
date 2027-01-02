@@ -10,5 +10,5 @@
     "allowSyntheticDefaultImports": true,
     "skipLibCheck": true
   },
-  "include": ["index.ts", "preview.ts", "style.d.ts"]
+  "include": ["main.ts", "style.d.ts"]
 }

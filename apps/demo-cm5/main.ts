@@ -1,7 +1,7 @@
 import CodeMirror from "codemirror";
 import "codemirror/lib/codemirror.css";
 import "codemirror-helix-cm5/style.css";
-import { helix } from "codemirror-helix-cm5";
+import { helix, loadHelix } from "codemirror-helix-cm5";
 import "./style.css";
 
 const host = document.querySelector<HTMLElement>("#editor");
@@ -21,6 +21,8 @@ greet("Helix");
 });
 
 const controller = helix(editor, {
+  runtime: await loadHelix(),
+  config: { "editor.language": "javascript" },
   onStatus(event) {
     if (event.type === "error") {
       console.error(event.message);

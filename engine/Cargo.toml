@@ -1,0 +1,28 @@
+[package]
+name = "helix-wasm"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+helix-core = { path = "target/upstream/helix-core" }
+helix-stdx = { path = "target/upstream/helix-stdx" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+toml = "0.8"
+
+# Browser builds use statically linked grammars and have no home directory.
+[patch.crates-io]
+home = { path = "browser-shims/home" }
+libloading = { path = "browser-shims/libloading" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

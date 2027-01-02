@@ -1,174 +1,85 @@
-import CodeMirror from "codemirror";
-import "codemirror/addon/comment/comment.js";
+import type CodeMirror from "codemirror";
 import {
   createHelixEngine,
-  type HelixChange,
+  createHelixPanel,
+  helixJumpLabelElement,
+  isTerminalKey,
+  measureHelixWindow,
+  normalizeHelixKey,
+  scrollHelixPage,
+  systemClipboard,
   type HelixCommandDefinition,
   type HelixConfig,
   type HelixEditorAdapter,
-  type HelixExternalCommand,
-  type HelixEngineOptions,
   type HelixEngine,
+  type HelixExternalCommand,
   type HelixMode,
-  type HelixPromptRequest,
-  type HelixSelection,
+  type HelixRuntime,
+  type HelixShell,
   type HelixSnapshot,
   type HelixStatusEvent,
-  previousGraphemeBreak,
 } from "codemirror-helix-core";
-import { normalizeHelixKey } from "codemirror-helix-core/wasm";
 
+export { loadHelix } from "codemirror-helix-core";
 export type {
   HelixCommandDefinition,
   HelixConfig,
   HelixExternalCommand,
   HelixMode,
+  HelixRuntime,
   HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
 } from "codemirror-helix-core";
 
 export interface HelixCm5Options {
+  runtime: HelixRuntime;
   config?: HelixConfig;
+  /** Restores what `snapshot()` returned. */
   init?: HelixSnapshot;
+  /** Restores only what editors share: the registers and the theme. */
   globalInit?: HelixSnapshot;
+  /** Binds keys to JavaScript functions. */
   commands?: readonly HelixCommandDefinition[];
+  /** Runs the commands that need the host, such as `file_picker` or `:write`. */
   externalCommands?: Record<string, HelixExternalCommand>;
+  /** Runs the commands typed after `|`, `Alt-|`, `!`, `Alt-!` and `$`. */
+  shell?: HelixShell;
+  /** Other names for the themes of CodeMirror. */
   themes?: Record<string, string>;
   onStatus?: (event: HelixStatusEvent) => void;
   onModeChange?: (mode: HelixMode) => void;
 }
 
-export interface HelixCm5Controller {
-  getMode(): HelixMode;
-  resetMode(): void;
-  snapshot(global?: boolean): HelixSnapshot;
-  applyGlobalSnapshot(snapshot: HelixSnapshot): void;
-  readRegister(name: string): readonly string[] | undefined;
-  changeTheme(theme: string): boolean;
-  destroy(): void;
-}
+export type HelixCm5Controller = Pick<
+  HelixEngine,
+  | "getMode"
+  | "resetMode"
+  | "snapshot"
+  | "applyGlobalSnapshot"
+  | "readRegister"
+  | "changeTheme"
+  | "destroy"
+>;
 
+/** What the user does without a key binding, which only Insert mode allows. */
 const directEditOrigins = new Set(["+input", "+delete", "paste", "cut"]);
+/** Marks the changes of the engine, which it must not get back as edits. */
+const helixOrigin = "+helix";
 
-function createPanel(editor: CodeMirror.Editor) {
-  const wrapper = editor.getWrapperElement();
-  const panel = document.createElement("div");
-  panel.className = "cm-helix-panel";
-
-  const mode = document.createElement("span");
-  mode.className = "cm-helix-mode";
-  mode.setAttribute("aria-label", "Helix mode");
-
-  const message = document.createElement("span");
-  message.className = "cm-helix-message";
-  message.setAttribute("role", "status");
-  message.setAttribute("aria-live", "polite");
-  message.setAttribute("aria-atomic", "true");
-
-  const recording = document.createElement("span");
-  recording.className = "cm-helix-recording";
-
-  const promptHost = document.createElement("div");
-  promptHost.className = "cm-helix-prompt-host";
-  panel.append(mode, message, promptHost, recording);
-  wrapper.append(panel);
-
-  function showPrompt(request: HelixPromptRequest, selectText: boolean) {
-    promptHost.replaceChildren();
-    const form = document.createElement("form");
-    form.className = "cm-helix-prompt";
-    const id = `cm-helix-prompt-${Math.random().toString(36).slice(2)}`;
-    const label = document.createElement("label");
-    label.htmlFor = id;
-    label.textContent = request.label;
-    const input = document.createElement("input");
-    input.id = id;
-    input.type = "text";
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.value = request.initialValue;
-    form.append(label, input);
-    promptHost.append(form);
-
-    const close = (restoreFocus = true) => {
-      promptHost.replaceChildren();
-      if (restoreFocus) {
-        editor.focus();
-      }
-    };
-    input.addEventListener("input", () => request.onInput(input.value));
-    const history = request.history ?? [];
-    let entry: number | undefined;
-    input.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      const key = normalizeHelixKey(event);
-      const older = key === "ArrowUp" || key === "Ctrl-p";
-      if ((older || key === "ArrowDown" || key === "Ctrl-n") && !event.isComposing) {
-        event.preventDefault();
-        if (history.length) {
-          // As in hx, going forward first starts at the oldest entry.
-          entry = older
-            ? Math.min((entry ?? -1) + 1, history.length - 1)
-            : Math.max((entry ?? history.length) - 1, 0);
-          input.value = history[entry];
-          request.onInput(input.value, true);
-        }
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        request.onCancel();
-        close();
-      }
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      request.onSubmit(input.value);
-      close();
-    });
-    input.focus();
-    if (selectText) {
-      input.select();
-    }
-  }
-
-  return {
-    element: panel,
-    setMode(value: HelixMode) {
-      mode.textContent = value.toUpperCase();
-    },
-    setMessage(value: string) {
-      message.textContent = value;
-    },
-    setRecording(register?: string) {
-      recording.textContent = register === undefined ? "" : `[${register}]`;
-    },
-    showPrompt,
-    destroy() {
-      panel.remove();
-    },
-  };
+function linePadding(text: HTMLElement) {
+  const line = text.querySelector("pre.CodeMirror-line, pre.CodeMirror-line-like");
+  const style = line && getComputedStyle(line);
+  return style ? parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) : 0;
 }
 
+/**
+ * Adds Helix to a CodeMirror 5 editor, with its keys, a status line and prompts.
+ * Load the `runtime` once with `loadHelix()` and share it between editors.
+ */
 export function helix(
   editor: CodeMirror.Editor,
-  options: HelixCm5Options = {},
-): HelixCm5Controller {
-  return attachHelix(editor, options, createHelixEngine);
-}
-
-/** @internal */
-interface Cm5EditorAdapter extends HelixEditorAdapter {
-  applyChanges(changes: readonly HelixChange[], origin?: string): void;
-  showRecording(register: string | undefined): void;
-}
-
-/** @internal */
-export function attachHelix(
-  editor: CodeMirror.Editor,
   options: HelixCm5Options,
-  createEngine: (adapter: Cm5EditorAdapter, options: HelixEngineOptions) => HelixEngine,
 ): HelixCm5Controller {
   const wrapper = editor.getWrapperElement();
   const originalTheme = editor.getOption("theme");
@@ -176,26 +87,51 @@ export function attachHelix(
   const originalModeAttribute = wrapper.getAttribute("data-helix-mode");
   const hadRootClass = wrapper.classList.contains("cm-helix");
   const hadFatCursorClass = wrapper.classList.contains("cm-fat-cursor");
-  const panel = createPanel(editor);
+  const panel = createHelixPanel(wrapper.ownerDocument, () => editor.focus());
+  wrapper.append(panel.element);
   const clearMessage = () => panel.setMessage("");
   // As in hx, any input clears the last message, so listen before the engine reports one.
   editor.on("mousedown", clearMessage);
   editor.on("paste", clearMessage);
-  let mutationDepth = 0;
   let destroyed = false;
+  let renderedMode: HelixMode | undefined;
 
   editor.setOption("selectionsMayTouch", true);
 
-  function mutate<T>(callback: () => T): T {
-    mutationDepth += 1;
-    try {
-      return callback();
-    } finally {
-      mutationDepth -= 1;
+  function setMode(mode: HelixMode) {
+    if (renderedMode !== mode) {
+      renderedMode = mode;
+      wrapper.setAttribute("data-helix-mode", mode);
+      wrapper.classList.toggle("cm-fat-cursor", mode !== "insert");
+      panel.setMode(mode);
+      options.onModeChange?.(mode);
+      editor.refresh();
     }
   }
 
-  const adapter: Cm5EditorAdapter = {
+  const text = wrapper.querySelector<HTMLElement>(".CodeMirror-lines")!;
+  const originalPadding = text.style.paddingBottom;
+  function pad(padding: string) {
+    text.style.paddingBottom = padding;
+    editor.setSize(null, null);
+  }
+  /** hx scrolls until the last line is at the top, so leave room below the text. */
+  function makeRoom(y: number) {
+    const { height, clientHeight } = editor.getScrollInfo();
+    if (y <= height - clientHeight + 1) {
+      return true;
+    }
+    const previous = text.style.paddingBottom;
+    pad(`${Math.max(0, clientHeight - editor.defaultTextHeight())}px`);
+    if (editor.getScrollInfo().clientHeight === clientHeight) {
+      return true;
+    }
+    // The editor grows with its content.
+    pad(previous);
+    return false;
+  }
+
+  const adapter: HelixEditorAdapter = {
     getDocument: () => editor.getValue(),
     getSelections: () =>
       editor.listSelections().map((selection) => ({
@@ -216,140 +152,123 @@ export function attachHelix(
         );
       return found < 0 ? editor.listSelections().length - 1 : found;
     },
-    setSelections(
-      selections: readonly HelixSelection[],
-      mainIndex = selections.length - 1,
-    ) {
-      editor.setSelections(
-        selections.map(({ anchor, head }) => ({
-          anchor: editor.posFromIndex(anchor),
-          head: editor.posFromIndex(head),
-        })),
-        Math.max(0, Math.min(selections.length - 1, mainIndex)),
-      );
-    },
-    applyChanges(changes, origin = "+helix") {
-      mutate(() => {
-        editor.operation(() => {
-          for (const change of [...changes].sort((a, b) => b.from - a.from)) {
-            editor.replaceRange(
-              change.insert,
-              editor.posFromIndex(change.from),
-              editor.posFromIndex(change.to),
-              origin,
-            );
-          }
-        });
+    applyTransaction(changes, selections, primary, mode, cursor) {
+      editor.operation(() => {
+        for (const { from, to, insert } of [...changes].sort((a, b) => b.from - a.from)) {
+          editor.replaceRange(
+            insert,
+            editor.posFromIndex(from),
+            editor.posFromIndex(to),
+            helixOrigin,
+          );
+        }
+        const current = adapter.getSelections();
+        if (
+          primary !== adapter.getMainSelectionIndex() ||
+          selections.length !== current.length ||
+          selections.some(
+            ({ anchor, head }, i) =>
+              anchor !== current[i].anchor || head !== current[i].head,
+          )
+        ) {
+          editor.setSelections(
+            selections.map(({ anchor, head }) => ({
+              anchor: editor.posFromIndex(anchor),
+              head: editor.posFromIndex(head),
+            })),
+            primary,
+            { scroll: false },
+          );
+        }
+        if (cursor !== undefined) {
+          editor.scrollIntoView(editor.posFromIndex(cursor));
+        }
+        setMode(mode);
       });
     },
-    operation: (callback) => editor.operation(callback),
-    setMode(mode) {
-      wrapper.setAttribute("data-helix-mode", mode);
-      wrapper.classList.toggle("cm-fat-cursor", mode !== "insert");
-      panel.setMode(mode);
-      options.onModeChange?.(mode);
-      editor.refresh();
-    },
-    undo() {
-      mutate(() => editor.undo());
-      return true;
-    },
-    redo() {
-      mutate(() => editor.redo());
-      return true;
-    },
-    async readClipboard() {
-      if (!navigator.clipboard?.readText) {
-        throw new Error("System clipboard is unavailable");
-      }
-      return navigator.clipboard.readText();
-    },
-    async writeClipboard(text) {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("System clipboard is unavailable");
-      }
-      await navigator.clipboard.writeText(text);
-    },
-    indent(direction) {
-      mutate(() =>
-        editor.execCommand(direction === "more" ? "indentMore" : "indentLess"),
-      );
-      return true;
-    },
-    toggleComment() {
-      mutate(() => editor.execCommand("toggleComment"));
-      return true;
-    },
-    scroll(command) {
-      if (command === "cursor") {
-        editor.scrollIntoView(editor.getCursor(), 40);
-        return true;
-      }
-      const info = editor.getScrollInfo();
-      if (command === "half-page-up" || command === "half-page-down") {
-        const direction = command === "half-page-up" ? -1 : 1;
-        editor.scrollTo(info.left, info.top + direction * info.clientHeight * 0.5);
-        return true;
-      }
-      const cursor = editor.charCoords(editor.getCursor(), "local");
-      const top =
-        command === "line-top"
-          ? cursor.top
-          : command === "line-center"
-            ? cursor.top - info.clientHeight / 2
-            : cursor.bottom - info.clientHeight;
-      editor.scrollTo(info.left, top);
-      return true;
-    },
+    ...systemClipboard,
     changeTheme(theme) {
       editor.setOption("theme", options.themes?.[theme] ?? theme);
       return true;
     },
-    moveByGroup(offset, forward) {
-      const text = editor.getValue();
-      const traversedOffset = forward ? offset : previousGraphemeBreak(text, offset);
-      const startsWithWhitespace = /\s/u.test(text[traversedOffset] ?? "");
-      let position = editor.findPosH(
-        editor.posFromIndex(offset),
-        forward ? 1 : -1,
-        "group",
-        false,
-      );
-      if (startsWithWhitespace) {
-        position = editor.findPosH(position, forward ? 1 : -1, "group", false);
-      }
-      return editor.indexFromPos(position);
-    },
-    moveVertically(offset, amount, goalColumn) {
-      const start = editor.posFromIndex(offset);
-      const goal = goalColumn ?? editor.cursorCoords(start, "div").left;
-      const position = (
-        editor.findPosV as unknown as (
-          start: CodeMirror.Position,
-          amount: number,
-          unit: string,
-          goalColumn: number,
-        ) => CodeMirror.Position
-      )(start, amount, "line", goal);
-      return { offset: editor.indexFromPos(position), goalColumn: goal };
-    },
     showRecording: panel.setRecording,
-    getHistory: () => editor.getHistory(),
-    setHistory: (history) => editor.setHistory(history),
+    getViewport: () => ({
+      columns: Math.floor(
+        (editor.getScrollInfo().clientWidth -
+          editor.getGutterElement().offsetWidth -
+          linePadding(text)) /
+          editor.defaultCharWidth(),
+      ),
+      tabWidth: editor.getOption("tabSize") ?? 4,
+      wrap: editor.getOption("lineWrapping") ?? false,
+    }),
+    // CodeMirror runs a key handler as one operation, which delays scrolling.
+    afterKey: (run) => queueMicrotask(run),
+    getWindow(everyRow) {
+      const scroller = editor.getScrollerElement();
+      const rect = scroller.getBoundingClientRect();
+      const left = rect.left + editor.getGutterElement().offsetWidth + 0.5;
+      const info = editor.getScrollInfo();
+      const window = measureHelixWindow(
+        {
+          top: Math.max(0, rect.top),
+          bottom: Math.min(
+            scroller.ownerDocument.documentElement.clientHeight,
+            rect.top + info.clientHeight,
+          ),
+          textTop: editor.heightAtLine(editor.firstLine(), "window"),
+          textBottom: editor.heightAtLine(editor.lastLine() + 1, "window"),
+          lineHeight: editor.defaultTextHeight(),
+        },
+        (top) => editor.indexFromPos(editor.coordsChar({ left, top }, "window")),
+        everyRow,
+      );
+      return (
+        window && {
+          ...window,
+          atEnd: info.top + info.clientHeight >= info.height - 1,
+          left: Math.round(info.left / editor.defaultCharWidth()),
+        }
+      );
+    },
+    scrollWindow({ top, left }) {
+      let y: number | null = null;
+      if (top !== undefined) {
+        const row = editor.posFromIndex(top);
+        y = top && editor.charCoords(row, "local").top;
+        if (!makeRoom(y)) {
+          scrollHelixPage(
+            editor.getScrollerElement(),
+            editor.charCoords(row, "window").top,
+          );
+        }
+      }
+      editor.scrollTo(left === undefined ? null : left * editor.defaultCharWidth(), y);
+    },
+    showJumpLabels(labels) {
+      const doc = editor.getWrapperElement().ownerDocument;
+      const markers = editor.operation(() =>
+        labels.map(({ at, label }) =>
+          editor.setBookmark(editor.posFromIndex(at), {
+            widget: helixJumpLabelElement(doc, label),
+          }),
+        ),
+      );
+      return () => editor.operation(() => markers.forEach((marker) => marker.clear()));
+    },
   };
 
-  const engine = createEngine(adapter, {
+  const engine = createHelixEngine(options.runtime, adapter, {
     config: options.config,
     init: options.init,
     globalInit: options.globalInit,
     commands: options.commands,
     externalCommands: options.externalCommands,
-    onPrompt: (request) => panel.showPrompt(request, createEngine === createHelixEngine),
+    shell: options.shell,
+    onPrompt: panel.showPrompt,
     onStatus(event) {
-      if (event.type === "mode") {
-        panel.setMode(event.mode);
-      } else {
-        panel.setMessage(event.message);
+      if (event.type !== "mode") {
+        panel.setMessage(event.message, event.type === "error");
       }
       options.onStatus?.(event);
     },
@@ -358,14 +277,6 @@ export function attachHelix(
   wrapper.classList.add("cm-helix");
   // The panel takes some of the height that CodeMirror measured.
   editor.refresh();
-  panel.setMode(engine.getMode());
-
-  const localKeyMap: CodeMirror.KeyMap = {
-    name: `helix-${Math.random().toString(36).slice(2)}`,
-    Esc() {
-      engine.resetMode();
-    },
-  };
 
   function onKeyDown(_instance: CodeMirror.Editor, event: KeyboardEvent) {
     if (
@@ -377,8 +288,7 @@ export function attachHelix(
       return;
     }
     const key = normalizeHelixKey(event);
-    // A terminal does not report a lone modifier or keys such as Cmd-C.
-    if (!/(^|-)((Shift|Control|Alt|Meta)$|Meta-)/u.test(key)) {
+    if (isTerminalKey(key)) {
       clearMessage();
     }
     const handled = engine.handleKey(key);
@@ -394,23 +304,90 @@ export function attachHelix(
     }
   }
 
+  let pending: Array<{
+    change: CodeMirror.EditorChange;
+    from: number;
+    to: number;
+  }> = [];
+
   function onBeforeChange(
-    _instance: CodeMirror.Editor,
+    _editor: CodeMirror.Editor,
     change: CodeMirror.EditorChangeCancellable,
   ) {
-    if (
-      mutationDepth === 0 &&
-      engine.getMode() !== "insert" &&
-      change.origin !== undefined &&
-      directEditOrigins.has(change.origin)
-    ) {
+    if (engine.getMode() !== "insert" && directEditOrigins.has(change.origin ?? "")) {
       change.cancel();
+    } else if (change.origin !== helixOrigin) {
+      if (!pending.length) {
+        queueMicrotask(() => {
+          pending = [];
+        });
+      }
+      pending.push({
+        change,
+        from: editor.indexFromPos(change.from),
+        to: editor.indexFromPos(change.to),
+      });
     }
   }
 
-  editor.addKeyMap(localKeyMap);
+  function onChanges(
+    _editor: CodeMirror.Editor,
+    changes: readonly CodeMirror.EditorChange[],
+  ) {
+    const batches = [];
+    for (const change of changes) {
+      // CodeMirror can flush changes after the key handler's outer operation.
+      if (change.origin === helixOrigin) {
+        continue;
+      }
+      const planned = pending.findIndex(
+        ({ change: before }) =>
+          before.from.line === change.from.line &&
+          before.from.ch === change.from.ch &&
+          before.to.line === change.to.line &&
+          before.to.ch === change.to.ch &&
+          before.origin === change.origin &&
+          before.text.join("\n") === change.text.join("\n"),
+      );
+      if (planned < 0) {
+        pending = [];
+        engine.resync();
+        return;
+      }
+      const { from, to } = pending[planned];
+      pending.splice(0, planned + 1);
+      batches.push([{ from, to, insert: change.text.join("\n") }]);
+    }
+    pending = [];
+    if (batches.length > 0) {
+      const typed = changes.some(({ origin }) =>
+        /^(\+input|\+delete|\*compose|complete)/u.test(origin ?? ""),
+      );
+      engine.syncChanges(batches, typed);
+      if (typed || changes.some(({ origin }) => origin === "cut")) {
+        engine.reveal();
+      }
+    }
+  }
+
+  function onPaste(_editor: CodeMirror.Editor, event: ClipboardEvent) {
+    const pasted = event.clipboardData?.getData("text/plain");
+    if (pasted && !event.defaultPrevented) {
+      event.preventDefault();
+      engine.paste(pasted);
+    }
+  }
+
+  function onCursor() {
+    // Cursor changes can be signalled before the batch is delivered.
+    queueMicrotask(() => engine.syncSelection());
+  }
+
   editor.on("keydown", onKeyDown);
   editor.on("beforeChange", onBeforeChange);
+  editor.on("changes", onChanges);
+  editor.on("cursorActivity", onCursor);
+  editor.on("paste", onPaste);
 
   return {
     getMode: engine.getMode,
@@ -428,7 +405,9 @@ export function attachHelix(
       editor.off("paste", clearMessage);
       editor.off("keydown", onKeyDown);
       editor.off("beforeChange", onBeforeChange);
-      editor.removeKeyMap(localKeyMap);
+      editor.off("changes", onChanges);
+      editor.off("cursorActivity", onCursor);
+      editor.off("paste", onPaste);
       panel.destroy();
       wrapper.classList.toggle("cm-fat-cursor", hadFatCursorClass);
       if (!hadRootClass) {
@@ -438,6 +417,9 @@ export function attachHelix(
         wrapper.removeAttribute("data-helix-mode");
       } else {
         wrapper.setAttribute("data-helix-mode", originalModeAttribute);
+      }
+      if (text.style.paddingBottom !== originalPadding) {
+        pad(originalPadding);
       }
       editor.setOption("theme", originalTheme);
       editor.setOption("selectionsMayTouch", originalSelectionsMayTouch);

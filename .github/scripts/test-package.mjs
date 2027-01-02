@@ -59,7 +59,7 @@ if (!existsSync(css)) {
 }
 if (["1", "json"].includes(process.env.HELIX_WASM_SYNTAX ?? "")) {
   const source = readFileSync(
-    join(root, "experiments/helix-wasm/target/wasm32-wasip1/release/helix_wasm_poc.wasm"),
+    join(root, "engine/target/wasm32-wasip1/release/helix_wasm.wasm"),
   );
   const packed = readFileSync(
     join(consumerDirectory, "node_modules/codemirror-helix-core/dist/helix.wasm"),

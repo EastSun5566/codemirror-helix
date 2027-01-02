@@ -5,7 +5,9 @@ on:
     branches: [master]
     paths:
       - ".github/workflows/deploy-demo-cm5.yml"
+      - ".github/actions/build-wasm/**"
       - "apps/demo-cm5/**"
+      - "engine/**"
       - "packages/codemirror-helix-cm5/**"
       - "packages/codemirror-helix-core/**"
       - "package.json"
@@ -35,8 +37,7 @@ jobs:
           cache: pnpm
       - uses: actions/configure-pages@v5
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter codemirror-helix-core run build
-      - run: pnpm --filter codemirror-helix-cm5 run build
+      - uses: ./.github/actions/build-wasm
       - run: pnpm --filter codemirror-helix-cm5-playground run build
       - uses: actions/upload-pages-artifact@v4
         with:

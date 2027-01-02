@@ -17,13 +17,11 @@
   ],
   "scripts": {
     "build": "rm -rf ./dist && tsc -p tsconfig.build.json && cp src/style.css dist/style.css",
-    "test": "wdio run ./wdio.conf.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "files": [
     "dist",
     "README.md",
-    "PARITY.md",
     "LICENSE"
   ],
   "types": "./dist/index.d.ts",
@@ -33,15 +31,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./style.css": "./dist/style.css",
-    "./wasm": {
-      "types": "./dist/wasm.d.ts",
-      "import": "./dist/wasm.js"
-    }
+    "./style.css": "./dist/style.css"
   },
   "sideEffects": [
-    "./dist/style.css",
-    "codemirror/addon/comment/comment.js"
+    "./dist/style.css"
   ],
   "dependencies": {
     "codemirror-helix-core": "0.2.0-alpha.1"
@@ -51,14 +44,8 @@
   },
   "devDependencies": {
     "@types/codemirror": "^5.60.17",
-    "@wdio/cli": "catalog:",
-    "@wdio/local-runner": "catalog:",
-    "@wdio/mocha-framework": "catalog:",
-    "@wdio/spec-reporter": "catalog:",
-    "@wdio/types": "catalog:",
     "codemirror": "catalog:",
-    "typescript": "catalog:",
-    "vite": "catalog:"
+    "typescript": "catalog:"
   },
   "repository": {
     "type": "git",

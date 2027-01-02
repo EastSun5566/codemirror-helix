@@ -1,1642 +1,1016 @@
-import {
-  groupBackward,
-  groupForward,
-  lineBounds,
-  nextGraphemeBreak,
-  offsetAtLine,
-  previousGraphemeBreak,
-  rangeFrom,
-  rangeTo,
-} from "./text.js";
 import type {
   HelixChange,
-  HelixCommandContext,
+  HelixCommandDefinition,
   HelixEditorAdapter,
   HelixEngine,
   HelixEngineOptions,
   HelixMode,
+  HelixExternalCommand,
+  HelixHostCommand,
+  HelixPromptRequest,
   HelixSelection,
   HelixSnapshot,
+  HelixTypableCommand,
 } from "./types.js";
+import { previousGraphemeBreak } from "./text.js";
+import { browserWasi } from "./wasi.js";
 
-const DEFAULT_REGISTER = '"';
+declare const runtimeBrand: unique symbol;
 
-function copySnapshot(snapshot: HelixSnapshot): HelixSnapshot {
-  return {
-    version: 1,
-    mode: snapshot.mode,
-    selections: snapshot.selections?.map((selection) => ({ ...selection })),
-    mainIndex: snapshot.mainIndex,
-    registers: Object.fromEntries(
-      Object.entries(snapshot.registers).map(([name, values]) => [name, [...values]]),
-    ),
-    search: snapshot.search,
-    theme: snapshot.theme,
-    history: snapshot.history,
+export interface HelixRuntime {
+  readonly [runtimeBrand]: true;
+}
+
+export interface LoadHelixOptions {
+  /** Supply bytes when hosting the asset outside the npm package. */
+  source?: BufferSource | WebAssembly.Module;
+}
+
+type Request = (payload: object) => unknown;
+const runtimes = new WeakMap<HelixRuntime, Request>();
+let defaultRuntime: Promise<HelixRuntime> | undefined;
+
+async function instantiate(source?: LoadHelixOptions["source"]): Promise<HelixRuntime> {
+  if (!source) {
+    const response = await fetch(new URL("./helix.wasm", import.meta.url));
+    if (!response.ok) {
+      throw new Error(`Could not load Helix WASM (HTTP ${response.status})`);
+    }
+    source = await response.arrayBuffer();
+  }
+
+  const module =
+    source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
+  const wasi = WebAssembly.Module.imports(module).some(
+    ({ module }) => module === "wasi_snapshot_preview1",
+  )
+    ? browserWasi()
+    : undefined;
+  const instance = await WebAssembly.instantiate(module, {
+    helix_host: { helix_monotonic_millis: () => performance.now() },
+    ...(wasi && { wasi_snapshot_preview1: wasi.imports }),
+  });
+  wasi?.initialize(instance);
+  const wasm = instance.exports as {
+    memory: WebAssembly.Memory;
+    input_buffer(length: number): number;
+    run_request(): number;
+    output_length(): number;
+  };
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const runtime = Object.freeze({}) as HelixRuntime;
+  runtimes.set(runtime, (payload) => {
+    const bytes = encoder.encode(JSON.stringify(payload));
+    const input = wasm.input_buffer(bytes.length);
+    new Uint8Array(wasm.memory.buffer, input, bytes.length).set(bytes);
+    const output = wasm.run_request();
+    const { value, error } = JSON.parse(
+      decoder.decode(new Uint8Array(wasm.memory.buffer, output, wasm.output_length())),
+    ) as { value?: unknown; error?: string };
+    if (error !== undefined) {
+      throw new Error(error);
+    }
+    return value;
+  });
+  return runtime;
+}
+
+export function loadHelix(options: LoadHelixOptions = {}): Promise<HelixRuntime> {
+  if (options.source) {
+    return instantiate(options.source);
+  }
+  return (defaultRuntime ??= instantiate().catch((error: unknown) => {
+    defaultRuntime = undefined;
+    throw error;
+  }));
+}
+
+type PromptPhase = "update" | "recall" | "submit" | "cancel";
+
+interface Selections {
+  selections: HelixSelection[];
+  mainIndex: number;
+}
+
+type HostEffect =
+  | { type: "readClipboard"; token: number }
+  | { type: "writeClipboard"; text: string }
+  | { type: "jumpLabels"; labels: { at: number; label: string }[] }
+  | {
+      type: "prompt";
+      kind:
+        | "search"
+        | "backward-search"
+        | "selection-search"
+        | "split-selection"
+        | "keep-selections"
+        | "remove-selections"
+        | "global-search"
+        | "pipe"
+        | "pipe-to"
+        | "insert-output"
+        | "append-output"
+        | "keep-pipe";
+      history: string[];
+    }
+  | {
+      type: "shell";
+      token: number;
+      command: string;
+      inputs: (string | null)[];
+      keepGoing: boolean;
+    }
+  | { type: "command"; name: HelixHostCommand; count: number; args: string[] }
+  | { type: "typed"; line: string }
+  | { type: "commandLine" }
+  | { type: "replay"; register: string; keys: string[]; count: number; bound: boolean };
+
+/** A macro that is being replayed. */
+interface Macro {
+  register: string;
+  keys: readonly string[];
+  next: number;
+  repeats: number;
+}
+
+/** A prompt that a macro types into, which the user only sees if the macro leaves it open. */
+interface MacroPrompt {
+  prompt: HelixPromptRequest;
+  text: string;
+  open(text: string): void;
+}
+
+interface Reply {
+  mode: HelixMode;
+  selection: Selections;
+  cursor?: number;
+  awaitingKey: "goto" | "view" | "space" | "window" | "jump" | "target" | null;
+  recording?: string | null;
+  /** The key has more commands, which run once the host did its part of this one. */
+  more?: boolean;
+  action: {
+    handled: boolean;
+    changes: HelixChange[];
+    message?: string;
+    error?: string;
+    registersChanged?: boolean;
+    effect?: HostEffect;
+    scroll?: { top?: number; left?: number };
   };
 }
 
-function initialSnapshot(adapter: HelixEditorAdapter): HelixSnapshot {
-  return {
-    version: 1,
-    mode: "normal",
-    selections: adapter.getSelections().map((selection) => ({ ...selection })),
-    mainIndex: adapter.getMainSelectionIndex(),
-    registers: {},
-    search: "",
-  };
+interface SessionState {
+  mode: HelixMode;
+  selection: Selections;
+  registers: Record<string, string[]>;
 }
 
+/** The typable command that does the same as a key, for hosts that only define that. */
+const typableCommands: Partial<Record<HelixHostCommand, string>> = {
+  goto_next_buffer: ":buffer-next",
+  goto_previous_buffer: ":buffer-previous",
+};
+
+/** The aliases in hx of the commands that the host runs. */
+const hostAliases = new Map(
+  Object.entries({
+    "buffer-close": ["bc", "bclose"],
+    "buffer-close-all": ["bca", "bcloseall"],
+    "buffer-close-others": ["bco", "bcloseother"],
+    "buffer-next": ["bn", "bnext"],
+    "buffer-previous": ["bp", "bprev"],
+    format: ["fmt"],
+    hsplit: ["hs", "sp"],
+    "hsplit-new": ["hnew"],
+    move: ["mv"],
+    new: ["n"],
+    open: ["o", "edit", "e"],
+    quit: ["q"],
+    "quit-all": ["qa"],
+    read: ["r"],
+    reload: ["rl"],
+    "reload-all": ["rla"],
+    update: ["u"],
+    vsplit: ["vs"],
+    "vsplit-new": ["vnew"],
+    write: ["w"],
+    "write-all": ["wa"],
+    "write-buffer-close": ["wbc"],
+    "write-quit": ["wq", "x"],
+    "write-quit-all": ["wqa", "xa"],
+  }).flatMap(([name, aliases]) =>
+    aliases.flatMap((alias) => [
+      [alias, name] as const,
+      [`${alias}!`, `${name}!`] as const,
+    ]),
+  ),
+);
+
+/** Commands that need to know every visible row. */
+const rowCommands = /\b(goto_window_(top|center|bottom)|goto_word|extend_to_word)\b/u;
+
+const visibleRequests = new Set([
+  "key",
+  "command",
+  "continue",
+  "paste",
+  "prompt",
+  "commandLine",
+  "clipboard",
+  "shell",
+  "reveal",
+]);
+
+function sameSelection(a: Selections, b: Selections) {
+  return (
+    a.mainIndex === b.mainIndex &&
+    a.selections.length === b.selections.length &&
+    a.selections.every(
+      (range, i) =>
+        range.anchor === b.selections[i].anchor && range.head === b.selections[i].head,
+    )
+  );
+}
+
+/** Connect an editor transaction adapter to a private Rust session. */
 export function createHelixEngine(
+  runtime: HelixRuntime,
   adapter: HelixEditorAdapter,
   options: HelixEngineOptions = {},
 ): HelixEngine {
+  const send = runtimes.get(runtime);
+  if (!send) {
+    throw new Error("Use a runtime returned by loadHelix()");
+  }
+  const global = options.globalInit ?? options.init;
+  let search = global?.search ?? "";
+  let theme = global?.theme;
+  let mode = options.init?.mode ?? "normal";
   let destroyed = false;
-  const state = copySnapshot(options.init ?? initialSnapshot(adapter));
-  if (options.globalInit) {
-    state.registers = copySnapshot(options.globalInit).registers;
-    state.search = options.globalInit.search;
-    state.theme = options.globalInit.theme;
+  let suspended = false;
+  let replyGeneration = 0;
+  let awaitingKey: Reply["awaitingKey"] = null;
+  let removeJumpLabels: (() => void) | undefined;
+  let recording: string | undefined;
+  /** The innermost macro is last. */
+  let macros: Macro[] = [];
+  let macroPrompt: MacroPrompt | undefined;
+  /** The reply from the clipboard or the shell that the macros wait for. */
+  let macroReply: number | undefined;
+  let replaying = false;
+  let runningCustom = false;
+  let lastSelection: Selections;
+  const getSelection = (): Selections => ({
+    selections: adapter.getSelections(),
+    mainIndex: adapter.getMainSelectionIndex(),
+  });
+  let recoverableRegisters = { ...global?.registers };
+  if (search && !recoverableRegisters["/"]) {
+    recoverableRegisters["/"] = [search];
   }
-  let countBuffer = "";
-  let prefix = "";
-  let selectedRegister: string | undefined;
-  let preferredColumns: number[] = [];
-
-  const defaultRegister =
-    options.config?.["editor.default-yank-register"] ?? DEFAULT_REGISTER;
-  state.registers = { ...state.registers };
-  if (state.selections) {
-    adapter.setSelections(state.selections, state.mainIndex);
-  }
-  if (state.history !== undefined) {
-    adapter.setHistory?.(state.history);
-  }
-  adapter.setMode(state.mode ?? "normal");
-  if (state.mode !== "insert") {
-    const text = adapter.getDocument();
-    adapter.setSelections(
-      adapter
-        .getSelections()
-        .map((selection) =>
-          rangeFrom(selection) === rangeTo(selection)
-            ? toEditorSelection(selection, text)
-            : selection,
-        ),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-  if (state.theme) {
-    adapter.changeTheme(state.theme);
-  }
-
-  function status(message: string, type: "message" | "error" = "message") {
-    options.onStatus?.({ type, message });
-  }
-
-  function resetTransient() {
-    countBuffer = "";
-    prefix = "";
-    selectedRegister = undefined;
-  }
-
-  function count(): number {
-    return Math.max(1, Number.parseInt(countBuffer || "1", 10));
-  }
-
-  function registerName(): string {
-    return selectedRegister ?? defaultRegister;
-  }
-
-  function setMode(mode: HelixMode) {
-    if (destroyed || state.mode === mode) {
-      return;
-    }
-    state.mode = mode;
-    adapter.setMode(mode);
-    options.onStatus?.({ type: "mode", mode });
-  }
-
-  function currentSelections(): HelixSelection[] {
-    return adapter.getSelections().map((selection) => ({ ...selection }));
-  }
-
-  function applySelections(selections: readonly HelixSelection[], mainIndex?: number) {
-    const documentLength = adapter.getDocument().length;
-    const safe = selections.length === 0 ? [{ anchor: 0, head: 0 }] : selections;
-    adapter.setSelections(
-      safe.map(({ anchor, head }) => ({
-        anchor: Math.max(0, Math.min(documentLength, anchor)),
-        head: Math.max(0, Math.min(documentLength, head)),
-      })),
-      mainIndex,
-    );
-  }
-
-  function move(target: (text: string, head: number, index: number) => number) {
-    const text = adapter.getDocument();
-    let selections = currentSelections();
-    for (let repetition = 0; repetition < count(); repetition += 1) {
-      selections = selections.map((selection, index) => {
-        const initial = toInternalSelection(selection, text);
-        const head = target(text, initial.head, index);
-        return toEditorSelection(
-          state.mode === "select"
-            ? { anchor: initial.anchor, head }
-            : { anchor: head, head },
-          text,
-        );
-      });
-    }
-    applySelections(selections, adapter.getMainSelectionIndex());
-  }
-
-  function selectionIsForward(selection: HelixSelection): boolean {
-    return selection.head > rangeFrom(selection);
-  }
-
-  function selectionIsAtomic(selection: HelixSelection, text: string): boolean {
-    const from = rangeFrom(selection);
-    const to = rangeTo(selection);
-    return to - from <= 1 || nextGraphemeBreak(text, from) === to;
-  }
-
-  function toInternalSelection(selection: HelixSelection, text: string): HelixSelection {
-    const from = rangeFrom(selection);
-    const to = rangeTo(selection);
-    if (from === to) {
-      return selection;
-    }
-    const end = previousGraphemeBreak(text, to);
-    return selectionIsForward(selection)
-      ? { anchor: from, head: end }
-      : { anchor: end, head: from };
-  }
-
-  function toEditorSelection(selection: HelixSelection, text: string): HelixSelection {
-    const from = rangeFrom(selection);
-    const to = rangeTo(selection);
-    const end = nextGraphemeBreak(text, to);
-    return selectionIsForward(selection)
-      ? { anchor: from, head: end }
-      : { anchor: end, head: from };
-  }
-
-  function groupBoundary(text: string, offset: number, forward: boolean): number {
-    return (
-      adapter.moveByGroup?.(offset, forward) ??
-      (forward ? groupForward(text, offset) : groupBackward(text, offset))
-    );
-  }
-
-  function moveByGroup(forward: boolean) {
-    const text = adapter.getDocument();
-    const selections = currentSelections().map((selection) => {
-      const rangeForward = selectionIsForward(selection);
-      const atomic = selectionIsAtomic(selection, text);
-      const headCursor = atomic
-        ? selection
-        : {
-            anchor: rangeForward
-              ? previousGraphemeBreak(text, selection.head)
-              : nextGraphemeBreak(text, selection.head),
-            head: selection.head,
-          };
-      const anchorCursor = atomic
-        ? selection
-        : {
-            anchor: selection.anchor,
-            head: rangeForward
-              ? nextGraphemeBreak(text, selection.anchor)
-              : previousGraphemeBreak(text, selection.anchor),
-          };
-
-      let nextAnchor = forward ? rangeFrom(headCursor) : rangeTo(headCursor);
-      let nextHead = groupBoundary(text, nextAnchor, forward);
-      const oldEnd = forward ? rangeTo(headCursor) : rangeFrom(headCursor);
-
-      if (nextHead === oldEnd) {
-        nextAnchor = nextHead;
-        nextHead = groupBoundary(text, nextAnchor, forward);
-      }
-
-      if (state.mode !== "select") {
-        return { anchor: nextAnchor, head: nextHead };
-      }
-
-      const nextRange = { anchor: nextAnchor, head: nextHead };
-      const nextHeadCursor = selectionIsAtomic(nextRange, text)
-        ? nextRange
-        : {
-            anchor: forward
-              ? previousGraphemeBreak(text, nextRange.head)
-              : nextGraphemeBreak(text, nextRange.head),
-            head: nextRange.head,
-          };
-
-      return rangeTo(nextHeadCursor) < rangeFrom(anchorCursor)
-        ? { anchor: rangeTo(anchorCursor), head: rangeFrom(nextHeadCursor) }
-        : { anchor: rangeFrom(anchorCursor), head: rangeTo(nextHeadCursor) };
-    });
-
-    applySelections(selections, adapter.getMainSelectionIndex());
-  }
-
-  function moveVertical(direction: -1 | 1) {
-    const text = adapter.getDocument();
-    const selections = currentSelections();
-    if (!adapter.moveVertically && preferredColumns.length !== selections.length) {
-      preferredColumns = selections.map((selection) => {
-        const head = toInternalSelection(selection, text).head;
-        const line = lineBounds(text, head);
-        return head - line.from;
-      });
-    }
-    const distance = count() * direction;
-    applySelections(
-      selections.map((selection, index) => {
-        const initial = toInternalSelection(selection, text);
-        let head: number;
-        if (adapter.moveVertically) {
-          const moved = adapter.moveVertically(
-            initial.head,
-            distance,
-            preferredColumns[index],
-          );
-          head = moved.offset;
-          preferredColumns[index] = moved.goalColumn;
-        } else {
-          const line = lineBounds(text, initial.head);
-          head = offsetAtLine(text, line.number + distance, preferredColumns[index] ?? 0);
-        }
-        return toEditorSelection(
-          state.mode === "select"
-            ? { anchor: initial.anchor, head }
-            : { anchor: head, head },
-          text,
-        );
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function selectionChanges(insert: string | ((value: string, index: number) => string)) {
-    const text = adapter.getDocument();
-    return currentSelections().map((selection, index): HelixChange => {
-      const from = rangeFrom(selection);
-      let to = rangeTo(selection);
-      if (from === to && to < text.length) {
-        to = nextGraphemeBreak(text, to);
-      }
-      return {
-        from,
-        to,
-        insert:
-          typeof insert === "function" ? insert(text.slice(from, to), index) : insert,
-      };
-    });
-  }
-
-  function selectedTexts(): string[] {
-    const text = adapter.getDocument();
-    return currentSelections().map((selection) => {
-      const from = rangeFrom(selection);
-      const to =
-        from === rangeTo(selection) ? nextGraphemeBreak(text, from) : rangeTo(selection);
-      return text.slice(from, to);
-    });
-  }
-
-  function writeRegister(values: string[]) {
-    const name = registerName();
-    state.registers[name] = [...values];
-    if (name === "+" || name === "*") {
-      void adapter.writeClipboard(values.join("\n")).catch(() => {
-        status("Unable to write to the clipboard", "error");
-      });
-    }
-  }
-
-  function yank() {
-    writeRegister(selectedTexts());
-    setMode("normal");
-  }
-
-  function remove(enterInsert: boolean, shouldYank = true) {
-    if (shouldYank) {
-      writeRegister(selectedTexts());
-    }
-    const changes = selectionChanges("");
-    adapter.operation(() => {
-      adapter.applyChanges(changes);
-      const nextText = adapter.getDocument();
-      let offset = 0;
-      const cursors = changes.map(({ from, to, insert }) => {
-        const head = from + offset;
-        offset += insert.length - (to - from);
-        const cursor = { anchor: head, head };
-        return enterInsert ? cursor : toEditorSelection(cursor, nextText);
-      });
-      applySelections(cursors, adapter.getMainSelectionIndex());
-    });
-    setMode(enterInsert ? "insert" : "normal");
-  }
-
-  function readClipboard(onRead: (value: string) => void) {
-    void adapter.readClipboard().then(
-      (value) => {
-        if (!destroyed) {
-          onRead(value);
-        }
-      },
-      () => {
-        if (!destroyed) {
-          status("Unable to read from the clipboard", "error");
-        }
-      },
-    );
-  }
-
-  function paste(before: boolean) {
-    const name = registerName();
-    const repetitions = count();
-    const finish = (values: readonly string[]) => {
-      if (values.length === 0) {
-        return;
-      }
-      const selections = currentSelections();
-      const changes = selections.map((selection, index): HelixChange => {
-        const at = before ? rangeFrom(selection) : rangeTo(selection);
-        return {
-          from: at,
-          to: at,
-          insert: (values[index % values.length] ?? "").repeat(repetitions),
-        };
-      });
-      let offset = 0;
-      const ranges = changes.map(({ from, insert }) => {
-        const anchor = from + offset;
-        offset += insert.length;
-        return { anchor, head: anchor + insert.length };
-      });
-      adapter.operation(() => {
-        adapter.applyChanges(changes);
-        applySelections(ranges, adapter.getMainSelectionIndex());
-      });
-    };
-    if (name === "+" || name === "*") {
-      readClipboard((value) => {
-        const registered = state.registers[name];
-        finish(registered?.join("\n") === value ? registered : [value]);
-      });
-    } else {
-      finish(state.registers[name] ?? state.registers[DEFAULT_REGISTER] ?? []);
-    }
-  }
-
-  function collapseSelections() {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        const head = toInternalSelection(selection, text).head;
-        return toEditorSelection({ anchor: head, head }, text);
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function enterInsert(at: "before" | "after" | "line-start" | "line-end") {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        const line = lineBounds(text, rangeFrom(selection));
-        let head = rangeFrom(selection);
-        if (at === "after") {
-          head = rangeTo(selection);
-        }
-        if (at === "line-start") {
-          const match = /\S/u.exec(text.slice(line.from, line.to));
-          head = line.from + (match?.index ?? 0);
-        }
-        if (at === "line-end") {
-          head = line.to;
-        }
-        return { anchor: head, head };
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-    setMode("insert");
-  }
-
-  function selectLines() {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        const first = lineBounds(text, rangeFrom(selection));
-        let last = lineBounds(text, rangeTo(selection));
-        if (
-          rangeFrom(selection) !== rangeTo(selection) &&
-          rangeTo(selection) === last.from
-        ) {
-          last = lineBounds(text, rangeTo(selection) - 1);
-        }
-        const ideal = {
-          anchor: first.from,
-          head: Math.min(text.length, last.to + 1),
-        };
-        const perfect =
-          rangeFrom(ideal) === rangeFrom(selection) &&
-          rangeTo(ideal) === rangeTo(selection);
-        if (!perfect && countBuffer === "") {
-          return ideal;
-        }
-        const next = offsetAtLine(text, last.number + count(), Number.MAX_SAFE_INTEGER);
-        const nextLine = lineBounds(text, next);
-        return {
-          anchor: first.from,
-          head: Math.min(text.length, nextLine.to + 1),
-        };
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function openLine(above: boolean) {
-    const text = adapter.getDocument();
-    const selections = currentSelections();
-    const changes = selections.map((selection): HelixChange => {
-      const internal = toInternalSelection(selection, text);
-      const line = lineBounds(text, above ? rangeFrom(internal) : rangeTo(internal));
-      return above
-        ? { from: line.from, to: line.from, insert: "\n" }
-        : { from: line.to, to: line.to, insert: "\n" };
-    });
-    adapter.operation(() => adapter.applyChanges(changes));
-    const shift = above ? 0 : 1;
-    applySelections(
-      changes.map(({ from }) => ({ anchor: from + shift, head: from + shift })),
-      adapter.getMainSelectionIndex(),
-    );
-    setMode("insert");
-  }
-
-  function insertBlankLine(above: boolean) {
-    const text = adapter.getDocument();
-    const changes = currentSelections().map((selection): HelixChange => {
-      const line = lineBounds(text, above ? rangeFrom(selection) : rangeTo(selection));
-      return {
-        from: above ? line.from : line.to,
-        to: above ? line.from : line.to,
-        insert: "\n".repeat(count()),
-      };
-    });
-    adapter.applyChanges(changes);
-  }
-
-  function changeNumber(increase: boolean) {
-    const text = adapter.getDocument();
-    const changes = currentSelections().flatMap((selection): HelixChange[] => {
-      const from = rangeFrom(selection);
-      const rawTo = rangeTo(selection);
-      const to = from === rawTo ? nextGraphemeBreak(text, rawTo) : rawTo;
-      const value = text.slice(from, to);
-      const match = /-?\d+/u.exec(value);
-      if (!match) {
-        return [];
-      }
-      const number = Number(match[0]) + (increase ? count() : -count());
-      return [
-        {
-          from: from + match.index,
-          to: from + match.index + match[0].length,
-          insert: String(number),
-        },
-      ];
-    });
-    if (changes.length > 0) {
-      adapter.applyChanges(changes);
-    }
-  }
-
-  function findCharacter(character: string, backwards: boolean, till: boolean) {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        const initial = toInternalSelection(selection, text);
-        const line = lineBounds(text, initial.head);
-        let match = initial.head;
-
-        for (let repetition = 0; repetition < count(); repetition += 1) {
-          const next = backwards
-            ? text.lastIndexOf(character, Math.max(line.from, match - 1))
-            : text.indexOf(character, Math.min(line.to, match + 1));
-          if (next < line.from || next > line.to) {
-            return selection;
-          }
-          match = next;
-        }
-
-        const head = till
-          ? backwards
-            ? nextGraphemeBreak(text, match)
-            : previousGraphemeBreak(text, match)
-          : match;
-        return toEditorSelection(
-          state.mode === "select"
-            ? { anchor: initial.anchor, head }
-            : { anchor: initial.head, head },
-          text,
-        );
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function matchBracket() {
-    const text = adapter.getDocument();
-    const pairs: Record<string, [string, number]> = {
-      "(": [")", 1],
-      "[": ["]", 1],
-      "{": ["}", 1],
-      ")": ["(", -1],
-      "]": ["[", -1],
-      "}": ["{", -1],
-    };
-    move((_, head) => {
-      const current = text[head];
-      const pair = current ? pairs[current] : undefined;
-      if (!pair) {
-        return head;
-      }
-      const [wanted, direction] = pair;
-      let depth = 1;
-      for (let at = head + direction; at >= 0 && at < text.length; at += direction) {
-        if (text[at] === current) {
-          depth += 1;
-        }
-        if (text[at] === wanted) {
-          depth -= 1;
-        }
-        if (depth === 0) {
-          return at;
-        }
-      }
-      return head;
-    });
-  }
-
-  function selectAllDocument() {
-    const length = adapter.getDocument().length;
-    applySelections([{ anchor: 0, head: length }], 0);
-  }
-
-  function reverseSelections(forward = false) {
-    applySelections(
-      currentSelections().map((selection) =>
-        forward
-          ? { anchor: rangeFrom(selection), head: rangeTo(selection) }
-          : { anchor: selection.head, head: selection.anchor },
-      ),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function rotateMain(direction: -1 | 1) {
-    const selections = currentSelections();
-    if (selections.length < 2) {
-      return;
-    }
-    const main = adapter.getMainSelectionIndex();
-    const next = (main + direction + selections.length) % selections.length;
-    applySelections(selections, next);
-  }
-
-  function keepMainSelection() {
-    const selections = currentSelections();
-    const main = adapter.getMainSelectionIndex();
-    applySelections([selections[main] ?? selections[0] ?? { anchor: 0, head: 0 }], 0);
-  }
-
-  function selectLinesSeparately() {
-    const text = adapter.getDocument();
-    const lines = new Map<number, HelixSelection>();
-    for (const selection of currentSelections()) {
-      const first = lineBounds(text, rangeFrom(selection));
-      const last = lineBounds(text, rangeTo(selection));
-      for (let number = first.number; number <= last.number; number += 1) {
-        const from = offsetAtLine(text, number, 0);
-        const line = lineBounds(text, from);
-        lines.set(number, { anchor: line.from, head: line.to });
-      }
-    }
-    applySelections([...lines.values()], 0);
-  }
-
-  function duplicateSelectionsOnNextLines() {
-    const text = adapter.getDocument();
-    const selections = currentSelections();
-    const main = selections[adapter.getMainSelectionIndex()] ?? selections[0];
-    if (!main) {
-      return;
-    }
-    const headLine = lineBounds(text, main.head);
-    const anchorLine = lineBounds(text, main.anchor);
-    for (let lineNumber = headLine.number + 1; ; lineNumber += 1) {
-      const lineStart = offsetAtLine(text, lineNumber, 0);
-      const line = lineBounds(text, lineStart);
-      if (line.number !== lineNumber) {
-        return;
-      }
-      const headColumn = main.head - headLine.from;
-      const anchorColumn = main.anchor - anchorLine.from;
-      if (headColumn <= line.to - line.from && anchorColumn <= line.to - line.from) {
-        const head = line.from + headColumn;
-        const anchor = line.from + anchorColumn;
-        const range =
-          main.head < main.anchor ? { anchor: head, head: anchor } : { anchor, head };
-        applySelections([...selections, range], selections.length);
-        return;
-      }
-    }
-  }
-
-  function trimSelections() {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        const from = rangeFrom(selection);
-        const to = rangeTo(selection);
-        const value = text.slice(from, to);
-        const left = value.length - value.trimStart().length;
-        const right = value.length - value.trimEnd().length;
-        return selection.anchor <= selection.head
-          ? { anchor: from + left, head: to - right }
-          : { anchor: to - right, head: from + left };
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function changeCase(kind: "upper" | "lower" | "toggle") {
-    adapter.applyChanges(
-      selectionChanges((value) => {
-        if (kind === "upper") {
-          return value.toUpperCase();
-        }
-        if (kind === "lower") {
-          return value.toLowerCase();
-        }
-        return [...value]
-          .map((character) =>
-            character === character.toUpperCase()
-              ? character.toLowerCase()
-              : character.toUpperCase(),
-          )
-          .join("");
-      }),
-    );
-  }
-
-  function replaceWithCharacter(character: string) {
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    adapter.applyChanges(
-      selectionChanges((value) =>
-        character.repeat(Array.from(segmenter.segment(value)).length),
-      ),
-    );
-  }
-
-  function replaceWithRegister() {
-    const name = registerName();
-    const repetitions = count();
-    const finish = (values: readonly string[]) => {
-      if (values.length === 0) {
-        return;
-      }
-      const changes = selectionChanges((_value, index) =>
-        (values[index % values.length] ?? "").repeat(repetitions),
-      );
-      adapter.applyChanges(changes);
-      applySelections(
-        changes.map(({ from, insert }) => ({ anchor: from, head: from + insert.length })),
-        adapter.getMainSelectionIndex(),
-      );
-    };
-    if (name === "+" || name === "*") {
-      readClipboard((value) => finish([value]));
-    } else {
-      finish(state.registers[name] ?? state.registers[DEFAULT_REGISTER] ?? []);
-    }
-  }
-
-  function joinSelectedLines() {
-    const text = adapter.getDocument();
-    const selection = currentSelections()[adapter.getMainSelectionIndex()];
-    if (!selection) {
-      return;
-    }
-    const first = lineBounds(text, rangeFrom(selection));
-    let last = lineBounds(text, rangeTo(selection));
-    const sameLine = last.number === first.number;
-    if (sameLine) {
-      const next = offsetAtLine(text, first.number + 1, 0);
-      last = lineBounds(text, next);
-    }
-    if (last.number === first.number) {
-      return;
-    }
-    let content = "";
-    let removed = 0;
-    for (let lineNumber = first.number; lineNumber <= last.number; lineNumber += 1) {
-      const line = lineBounds(text, offsetAtLine(text, lineNumber, 0));
-      let lineContent = text.slice(line.from, line.to);
-      if (lineNumber > first.number) {
-        const trimmed = lineContent.length - lineContent.trimStart().length;
-        let removedHere = trimmed;
-        if (
-          !sameLine &&
-          lineNumber === last.number &&
-          rangeTo(selection) - last.from < trimmed
-        ) {
-          removedHere = rangeTo(selection) - last.from;
-        }
-        removed += removedHere;
-        lineContent = lineContent.slice(trimmed);
-      }
-      content += lineContent;
-      if (lineNumber !== last.number) {
-        content += " ";
-      }
-    }
-    const newTo = sameLine ? rangeTo(selection) : rangeTo(selection) - removed;
-    const nextSelection =
-      selection.anchor > selection.head
-        ? { anchor: newTo, head: rangeFrom(selection) }
-        : { anchor: rangeFrom(selection), head: newTo };
-    adapter.operation(() => {
-      adapter.applyChanges([{ from: first.from, to: last.to, insert: content }]);
-      applySelections([nextSelection], 0);
-    });
-  }
-
-  const delimiterPairs: Record<string, [string, string]> = {
-    "(": ["(", ")"],
-    ")": ["(", ")"],
-    "[": ["[", "]"],
-    "]": ["[", "]"],
-    "{": ["{", "}"],
-    "}": ["{", "}"],
-    "<": ["<", ">"],
-    ">": ["<", ">"],
-    '"': ['"', '"'],
-    "'": ["'", "'"],
-    "`": ["`", "`"],
+  const keys = JSON.stringify(options.config?.keys ?? {});
+  const bindsRows = rowCommands.test(keys);
+  const bindsMeta = /(Meta|Cmd|Win)-/u.test(keys);
+  const size = (option: string) => {
+    const value = options.config?.[option];
+    return Number.isSafeInteger(value) && (value as number) >= 0
+      ? Math.min(value as number, 0xffff)
+      : undefined;
   };
+  const open = (selection = getSelection(), registers = recoverableRegisters) =>
+    send({
+      op: "open",
+      init: {
+        text: adapter.getDocument(),
+        ...selection,
+        mode,
+        registers,
+        defaultRegister: options.config?.["editor.default-yank-register"],
+        lineComment: options.config?.["language.line-comment"],
+        blockComments: options.config?.["language.block-comment-tokens"],
+        language: options.config?.["editor.language"],
+        scrolloff: size("editor.scrolloff"),
+        textWidth: size("editor.text-width"),
+        wrapAtTextWidth: options.config?.["editor.soft-wrap.wrap-at-text-width"],
+        autoPairs: options.config?.["editor.auto-pairs"],
+        smartTab: options.config?.["editor.smart-tab.enable"],
+        continueComments: options.config?.["editor.continue-comments"],
+        indentHeuristic: options.config?.["editor.indent-heuristic"],
+        jumpLabelAlphabet: options.config?.["editor.jump-label-alphabet"],
+        keys: options.config?.keys,
+        search: {
+          "smart-case": options.config?.["editor.search.smart-case"],
+          "wrap-around": options.config?.["editor.search.wrap-around"],
+        },
+      },
+    }) as number;
+  let id = open(
+    options.init?.selections
+      ? {
+          selections: options.init.selections,
+          mainIndex: options.init.mainIndex ?? 0,
+        }
+      : undefined,
+  );
 
-  function enclosingDelimiter(
-    text: string,
-    position: number,
-    requested: string,
-  ): [number, number] | undefined {
-    const candidates =
-      requested === "m"
-        ? Object.values(delimiterPairs)
-        : delimiterPairs[requested]
-          ? [delimiterPairs[requested]]
-          : [];
-    let best: [number, number] | undefined;
-    for (const [open, close] of candidates) {
-      if (open === close) {
-        const from = text.lastIndexOf(open, position);
-        const to = text.indexOf(close, Math.max(position + 1, from + 1));
-        if (from >= 0 && to >= position && (!best || to - from < best[1] - best[0])) {
-          best = [from, to];
-        }
-        continue;
-      }
-      for (
-        let from = text.lastIndexOf(open, position);
-        from >= 0;
-        from = text.lastIndexOf(open, from - 1)
-      ) {
-        let depth = 1;
-        for (let to = from + 1; to < text.length; to += 1) {
-          if (text[to] === open) {
-            depth += 1;
-          } else if (text[to] === close) {
-            depth -= 1;
-          }
-          if (depth === 0) {
-            if (to >= position && (!best || to - from < best[1] - best[0])) {
-              best = [from, to];
-            }
-            break;
-          }
-        }
-        if (best?.[0] === from) {
-          break;
-        }
-        if (from === 0) {
-          break;
-        }
-      }
-    }
-    return best;
+  function state() {
+    return send!({ op: "session", id, request: { type: "state" } }) as SessionState;
   }
 
-  function selectDelimiter(requested: string, around: boolean) {
-    const text = adapter.getDocument();
-    applySelections(
-      currentSelections().map((selection) => {
-        if (requested === "p") {
-          const currentLine = lineBounds(text, rangeFrom(selection)).number;
-          let before: ReturnType<typeof lineBounds> | undefined;
-          let after: ReturnType<typeof lineBounds> | undefined;
-          for (let lineNumber = currentLine; lineNumber >= 1; lineNumber -= 1) {
-            const line = lineBounds(text, offsetAtLine(text, lineNumber, 0));
-            if (line.from === line.to) {
-              before = line;
-              break;
-            }
-          }
-          const totalLines = lineBounds(text, text.length).number;
-          for (let lineNumber = currentLine; lineNumber <= totalLines; lineNumber += 1) {
-            const line = lineBounds(text, offsetAtLine(text, lineNumber, 0));
-            if (line.from === line.to) {
-              after = line;
-              break;
-            }
-          }
-          return {
-            anchor: before ? before.to + 1 : 0,
-            head: after ? after.to : text.length,
-          };
-        }
-        const match = enclosingDelimiter(text, selection.head, requested);
-        if (!match) {
-          return selection;
-        }
-        const [open, close] = match;
-        const from = around ? open : open + 1;
-        const to = around ? close + 1 : close;
-        return selectionIsAtomic(selection, text) || selection.anchor <= selection.head
-          ? { anchor: from, head: to }
-          : { anchor: to, head: from };
-      }),
-      adapter.getMainSelectionIndex(),
-    );
-  }
-
-  function surroundSelections(delimiter: string) {
-    const [open, close] = delimiterPairs[delimiter] ?? [delimiter, delimiter];
-    const text = adapter.getDocument();
-    const selections = currentSelections();
-    const ranges = selections.map((selection) => {
-      const from = rangeFrom(selection);
-      const rawTo = rangeTo(selection);
-      const to = from === rawTo ? nextGraphemeBreak(text, rawTo) : rawTo;
-      return { selection, from, to };
+  function report(error: unknown) {
+    options.onStatus?.({
+      type: "error",
+      message: error instanceof Error ? error.message : String(error),
     });
-    const changes = ranges.flatMap(({ from, to }): HelixChange[] => {
-      return [
-        { from: to, to, insert: close },
-        { from, to: from, insert: open },
-      ];
-    });
-    adapter.applyChanges(changes);
-    applySelections(
-      ranges.map(({ selection, from, to }) => {
-        const shift = ranges
-          .filter((range) => range.to <= from)
-          .reduce((total) => total + open.length + close.length, 0);
-        const start = from + shift;
-        const end = to + shift + open.length + close.length;
-        return selectionIsAtomic(selection, text) || selection.anchor <= selection.head
-          ? { anchor: start, head: end }
-          : { anchor: end, head: start };
-      }),
-      adapter.getMainSelectionIndex(),
-    );
   }
 
-  function searchMatches(
-    value: string,
-    from = 0,
-    to = adapter.getDocument().length,
-  ): HelixSelection[] | undefined {
-    let expression: RegExp;
-    try {
-      expression = new RegExp(value, /[A-Z]/u.test(value) ? "gu" : "giu");
-    } catch (error) {
-      status(error instanceof Error ? error.message : String(error), "error");
-      return undefined;
+  function request(payload: object) {
+    // Reveal the cursor as hx does, except for edits that the host only reports.
+    const visible = "type" in payload && visibleRequests.has(String(payload.type));
+    const everyRow = bindsRows || awaitingKey === "goto";
+    const reply = send!({
+      op: "session",
+      id,
+      request: {
+        ...payload,
+        ...(visible && {
+          viewport: measureViewport(),
+          window: adapter.getWindow?.(everyRow),
+        }),
+        replayed: replaying,
+        unrecorded: runningCustom,
+      },
+    }) as Reply;
+    awaitingKey = reply.awaitingKey;
+    if (awaitingKey !== "jump") {
+      clearJumpLabels();
     }
-    const text = adapter.getDocument().slice(from, to);
-    const matches: HelixSelection[] = [];
-    for (const match of text.matchAll(expression)) {
-      const at = from + match.index;
-      const matched = match[0];
-      matches.push({ anchor: at, head: at + matched.length });
-    }
-    return matches;
+    return reply;
   }
 
-  function normalizedSelections(
-    selections: readonly HelixSelection[],
-    main: HelixSelection,
-  ): { selections: HelixSelection[]; mainIndex: number } {
-    const sorted = [...selections].sort(
-      (left, right) =>
-        rangeFrom(left) - rangeFrom(right) || rangeTo(left) - rangeTo(right),
-    );
-    const unique: HelixSelection[] = [];
-    let mainRange = main;
-    for (const selection of sorted) {
-      const previous = unique.at(-1);
-      if (
-        previous &&
-        rangeFrom(previous) === rangeFrom(selection) &&
-        rangeTo(previous) === rangeTo(selection)
-      ) {
-        if (selection === main) {
-          mainRange = previous;
-        }
-        continue;
-      }
-      unique.push(selection);
+  function measureViewport() {
+    const measured = adapter.getViewport?.();
+    if (!measured) {
+      return;
     }
+    const { tabWidth, wrap } = measured;
+    // hx wraps a word that ends at the last column, to leave room for a cursor after
+    // it. A browser does not, as if it had one more column.
+    const columns = measured.columns + (wrap ? 1 : 0);
     return {
-      selections: unique,
-      mainIndex: Math.max(0, unique.indexOf(mainRange)),
+      columns: Math.min(32767, Math.max(4, columns)),
+      tabWidth: Math.min(256, Math.max(1, tabWidth)),
+      wrap,
     };
   }
 
-  function addOrReplaceMatches(matches: readonly HelixSelection[], select: boolean) {
-    if (matches.length === 0) {
-      return;
-    }
-    let selections = currentSelections();
-    let mainIndex = adapter.getMainSelectionIndex();
-    let main = selections[mainIndex] ?? selections[0];
-    for (const match of matches) {
-      if (select) {
-        selections = [...selections, match];
-      } else if (main) {
-        selections = selections.map((selection, index) =>
-          index === mainIndex ? match : selection,
-        );
-      } else {
-        selections = [match];
-      }
-      main = match;
-      const normalized = normalizedSelections(selections, match);
-      selections = normalized.selections;
-      mainIndex = normalized.mainIndex;
-    }
-    applySelections(selections, mainIndex);
+  function clearJumpLabels() {
+    removeJumpLabels?.();
+    removeJumpLabels = undefined;
   }
 
-  function activeSearch(): string {
-    if (selectedRegister) {
-      return state.registers[selectedRegister]?.toString() ?? "";
+  function recover(error: unknown) {
+    stopMacros();
+    setRecording(undefined);
+    try {
+      const registers = state().registers;
+      const previous = id;
+      id = open(undefined, registers);
+      awaitingKey = null;
+      clearJumpLabels();
+      send!({ op: "close", id: previous });
+      lastSelection = getSelection();
+      report(`Helix resynchronized with fresh undo history: ${String(error)}`);
+    } catch (recoveryError) {
+      send!({ op: "close", id });
+      suspended = true;
+      report(recoveryError);
     }
-    return state.search;
   }
 
-  function search(value: string, backwards = false) {
-    if (!value) {
-      return;
+  function apply(reply: Reply) {
+    const { action, selection } = reply;
+    const modeChanged = mode !== reply.mode;
+    mode = reply.mode;
+    if (action.registersChanged) {
+      search = state().registers["/"]?.[0] ?? "";
     }
-    state.search = value;
-    const matches = searchMatches(value);
-    if (!matches || matches.length === 0) {
-      status("No matches", "error");
-      return;
-    }
-    const main =
-      currentSelections()[adapter.getMainSelectionIndex()] ?? currentSelections()[0];
-    if (!main) {
-      return;
-    }
-    const found: HelixSelection[] = [];
-    let boundary = backwards ? rangeFrom(main) : rangeTo(main);
-    for (let repetition = 0; repetition < count(); repetition += 1) {
-      const candidates = backwards
-        ? matches.filter((match) => rangeTo(match) < boundary)
-        : matches.filter((match) => rangeFrom(match) >= boundary);
-      const match = backwards
-        ? (candidates.at(-1) ?? matches.at(-1))
-        : (candidates[0] ?? matches[0]);
-      if (!match) {
-        break;
-      }
-      found.push(match);
-      boundary = backwards ? rangeFrom(match) : rangeTo(match);
-    }
-    addOrReplaceMatches(found, state.mode === "select");
-  }
-
-  function selectMatches(
-    value: string,
-    within: readonly HelixSelection[] = currentSelections(),
-  ) {
-    if (!value) {
-      return;
-    }
-    state.search = value;
-    const matches = within.flatMap(
-      (selection) => searchMatches(value, rangeFrom(selection), rangeTo(selection)) ?? [],
+    adapter.applyTransaction(
+      action.changes,
+      selection.selections,
+      selection.mainIndex,
+      mode,
+      reply.cursor,
     );
-    if (matches && matches.length > 0) {
-      applySelections(matches, 0);
+    lastSelection = getSelection();
+    setRecording(reply.recording ?? undefined);
+    if (modeChanged) {
+      options.onStatus?.({ type: "mode", mode });
+    }
+    if (action.message) {
+      options.onStatus?.({ type: "message", message: action.message });
+    }
+    if (action.error) {
+      report(action.error);
+    }
+    if (action.scroll) {
+      adapter.scrollWindow?.(action.scroll);
+    }
+    const { effect } = action;
+    // As in hx, a macro only starts after all commands of the key that runs it.
+    const replay = effect?.type === "replay";
+    if (effect && !replay) {
+      handleEffect(effect);
+    }
+    if (reply.more && !destroyed && !suspended) {
+      apply(request({ type: "continue" }));
+    }
+    if (effect && replay) {
+      handleEffect(effect);
     }
   }
 
-  function prompt(kind: "command" | "search" | "selection-search" | "global-search") {
-    const isCommand = kind === "command";
-    const initialSelections = currentSelections();
-    const initialMainIndex = adapter.getMainSelectionIndex();
-    const initialMode = state.mode;
-    let input = "";
-    options.onPrompt?.({
-      kind,
-      label: isCommand
-        ? ":"
-        : kind === "selection-search"
-          ? "select /"
-          : kind === "global-search"
-            ? "global /"
-            : "/",
-      initialValue: isCommand ? "" : state.search,
-      onInput(value) {
-        if (value === input) {
+  function externalCommand(name: string) {
+    const commands = options.externalCommands ?? {};
+    return Object.hasOwn(commands, name) ? commands[name] : undefined;
+  }
+
+  /** Find the command of the host for a name typed after `:`. */
+  function typedCommand(name: string) {
+    for (const known of [name, hostAliases.get(name)]) {
+      const handler = known && (externalCommand(`:${known}`) ?? externalCommand(known));
+      if (handler) {
+        return handler;
+      }
+    }
+  }
+
+  /** What can be typed after `:`. */
+  function typableCommandList(): HelixTypableCommand[] {
+    const own = send!({ op: "commands" }) as HelixTypableCommand[];
+    const names = new Set(own.map(({ name }) => name));
+    const external = Object.keys(options.externalCommands ?? {})
+      .filter((name) => name.startsWith(":") && !names.has(name.slice(1)))
+      .map((name) => ({
+        name: name.slice(1),
+        aliases: [...hostAliases].flatMap(([alias, command]) =>
+          `:${command}` === name ? [alias] : [],
+        ),
+        help: "",
+      }));
+    return [...own, ...external];
+  }
+
+  function hostCommand(name: HelixHostCommand) {
+    const typable = typableCommands[name];
+    const handler = externalCommand(name) ?? (typable && externalCommand(typable));
+    if (!handler) {
+      report(`${name} is not available in this editor`);
+    }
+    return handler;
+  }
+
+  function runExternal(
+    handler: HelixExternalCommand,
+    args: readonly string[],
+    count = 1,
+  ) {
+    try {
+      const result = handler({ adapter, engine, mode, count, register: '"' }, args);
+      if (result instanceof Promise) {
+        void result.catch(report);
+      }
+      return result !== false;
+    } catch (error) {
+      report(error);
+      return true;
+    }
+  }
+
+  function setRecording(register: string | undefined) {
+    if (recording !== register) {
+      recording = register;
+      adapter.showRecording?.(register);
+    }
+  }
+
+  function stopMacros() {
+    macros = [];
+    macroPrompt = undefined;
+    macroReply = undefined;
+  }
+
+  // As in hx, a macro replays inside the key that started it, before any later key.
+  function runMacros() {
+    if (replaying) {
+      return;
+    }
+    replaying = true;
+    try {
+      let macro = macros.at(-1);
+      while (macro && macroReply === undefined) {
+        if (macro.next === macro.keys.length) {
+          macro.next = 0;
+          macro.repeats -= 1;
+        }
+        if (macro.repeats > 0 && macro.keys.length) {
+          const key = macro.keys[macro.next];
+          macro.next += 1;
+          if (macroPrompt) {
+            typeInPrompt(macroPrompt, key);
+          } else {
+            handleKey(key);
+          }
+        } else {
+          macros.pop();
+        }
+        macro = macros.at(-1);
+      }
+    } finally {
+      replaying = false;
+    }
+    if (!macros.length && macroPrompt) {
+      const { open, text } = macroPrompt;
+      macroPrompt = undefined;
+      open(text);
+    }
+  }
+
+  function typeInPrompt(current: MacroPrompt, key: string) {
+    const { prompt, text } = current;
+    if (key === "Enter") {
+      macroPrompt = undefined;
+      prompt.onSubmit(text);
+    } else if (key === "Escape" || key === "Ctrl-c") {
+      macroPrompt = undefined;
+      prompt.onCancel();
+    } else {
+      const character = key === "Space" ? " " : key;
+      if (["Backspace", "Shift-Backspace", "Ctrl-h"].includes(key)) {
+        current.text = text.slice(0, previousGraphemeBreak(text, text.length));
+      } else if (key === "Ctrl-u") {
+        current.text = "";
+      } else if (Array.from(character).length === 1) {
+        current.text += character;
+      } else {
+        return;
+      }
+      prompt.onInput(current.text);
+    }
+  }
+
+  function openPrompt(request: HelixPromptRequest) {
+    const prompt: HelixPromptRequest = {
+      ...request,
+      readRegister: (name) => engine.readRegister(name)?.[0],
+    };
+    const open = (text: string) => options.onPrompt?.({ ...prompt, initialValue: text });
+    if (replaying) {
+      macroPrompt = { prompt, text: "", open };
+    } else {
+      open("");
+    }
+  }
+
+  function handleEffect(effect: HostEffect) {
+    if (effect.type === "replay") {
+      const { register, keys, count, bound } = effect;
+      if (macros.some((macro) => macro.register === register)) {
+        report(
+          bound
+            ? `Cannot execute macro because the [${register}] register is already playing a macro`
+            : `Cannot replay from register [${register}] because already replaying from same register`,
+        );
+        return;
+      }
+      macros.push({ register, keys, next: 0, repeats: count });
+      if (adapter.afterKey && !replaying) {
+        adapter.afterKey(runMacros);
+      } else {
+        runMacros();
+      }
+      return;
+    }
+    if (effect.type === "command") {
+      const handler = hostCommand(effect.name);
+      if (handler) {
+        runExternal(handler, effect.args, effect.count);
+      }
+      return;
+    }
+    if (effect.type === "typed") {
+      runHostLine(effect.line);
+      return;
+    }
+    if (effect.type === "commandLine") {
+      openCommandLine();
+      return;
+    }
+    if (effect.type === "jumpLabels") {
+      clearJumpLabels();
+      removeJumpLabels = adapter.showJumpLabels?.(effect.labels);
+      return;
+    }
+    if (effect.type === "prompt") {
+      const labels = {
+        search: "search:",
+        "backward-search": "search:",
+        "selection-search": "select:",
+        "split-selection": "split:",
+        "keep-selections": "keep:",
+        "remove-selections": "remove:",
+        "global-search": "global-search:",
+        pipe: "pipe:",
+        "pipe-to": "pipe-to:",
+        "insert-output": "insert-output:",
+        "append-output": "append-output:",
+        "keep-pipe": "keep-pipe:",
+      };
+      const sendPrompt = (phase: PromptPhase, text: string) => {
+        if (!destroyed && !suspended) {
+          apply(request({ type: "prompt", phase, text }));
+        }
+      };
+      const kinds: Partial<Record<typeof effect.kind, HelixPromptRequest["kind"]>> = {
+        search: "search",
+        "backward-search": "search",
+        "global-search": "global-search",
+        pipe: "shell",
+        "pipe-to": "shell",
+        "insert-output": "shell",
+        "append-output": "shell",
+        "keep-pipe": "shell",
+      };
+      openPrompt({
+        kind: kinds[effect.kind] ?? "selection-search",
+        label: labels[effect.kind],
+        initialValue: "",
+        history: effect.history,
+        onInput: (text) => sendPrompt("update", text),
+        onSubmit: (text) => sendPrompt("submit", text),
+        onCancel: () => sendPrompt("cancel", ""),
+      });
+      return;
+    }
+    if (effect.type === "writeClipboard") {
+      void adapter.writeClipboard(effect.text).catch(report);
+      return;
+    }
+    if (effect.type === "shell") {
+      awaitReply(
+        runShell(effect),
+        (outputs) => ({ type: "shell", token: effect.token, outputs }),
+        "Shell output discarded because the editor changed",
+      );
+      return;
+    }
+    awaitReply(
+      adapter.readClipboard(),
+      (text) => ({ type: "clipboard", token: effect.token, text }),
+      "Clipboard edit discarded because the editor changed",
+    );
+  }
+
+  /** Pass a reply on to the session, unless the user went on without it. */
+  function awaitReply<T>(
+    reply: Promise<T>,
+    payload: (value: T) => object,
+    discarded: string,
+  ) {
+    const generation = ++replyGeneration;
+    if (macros.length) {
+      macroReply = generation;
+    }
+    void reply
+      .then((value) => {
+        const resume = macroReply === generation;
+        if (destroyed || suspended || generation !== replyGeneration) {
+          if (resume) {
+            stopMacros();
+          }
+          report(discarded);
           return;
         }
-        input = value;
-        if (kind === "selection-search") {
-          if (!value) {
-            applySelections(initialSelections, initialMainIndex);
-          } else {
-            selectMatches(value, initialSelections);
-          }
-        } else if (kind === "search" && value) {
-          const matches = searchMatches(value);
-          if (!matches || matches.length === 0) {
-            applySelections(initialSelections, initialMainIndex);
-            return;
-          }
-          const main = initialSelections[initialMainIndex] ?? initialSelections[0];
-          if (!main) {
-            return;
-          }
-          const matched =
-            matches.find((match) => rangeFrom(match) >= rangeTo(main)) ?? matches[0];
-          if (!matched) {
-            return;
-          }
-          if (initialMode === "select") {
-            const normalized = normalizedSelections(
-              [...initialSelections, matched],
-              matched,
-            );
-            applySelections(normalized.selections, normalized.mainIndex);
-          } else {
-            applySelections([matched], 0);
-          }
+        if (resume) {
+          macroReply = undefined;
         }
-      },
-      onSubmit(value) {
-        if (isCommand) {
-          runCommandLine(value);
-        } else if (kind === "search") {
-          state.search = value;
-        } else if (kind === "global-search") {
-          runCommandLine(`global_search ${value}`);
-        } else {
-          state.search = value;
+        apply(request(payload(value)));
+        if (resume) {
+          runMacros();
         }
+      })
+      .catch((error: unknown) => {
+        if (macroReply === generation) {
+          stopMacros();
+        }
+        report(error);
+      });
+  }
+
+  /** As in hx, run the command for one selection after the other. */
+  async function runShell(effect: Extract<HostEffect, { type: "shell" }>) {
+    const { shell } = options;
+    if (!shell) {
+      throw new Error("Shell commands are not available in this editor");
+    }
+    const outputs: (string | null)[] = [];
+    for (const input of effect.inputs) {
+      try {
+        outputs.push(await shell(effect.command, input ?? undefined));
+      } catch (error) {
+        if (!effect.keepGoing) {
+          throw error;
+        }
+        outputs.push(null);
+      }
+    }
+    return outputs;
+  }
+
+  /**
+   * Run the text after `:`, or preview it, if Helix itself defines the command. `typed` is
+   * what the user typed, which is nothing to repeat the last command.
+   */
+  function commandLine(phase: PromptPhase, text: string, typed = text) {
+    if (destroyed || suspended) {
+      return false;
+    }
+    const reply = request({ type: "commandLine", phase, text, typed });
+    if (!reply.action.handled) {
+      return false;
+    }
+    apply(reply);
+    return true;
+  }
+
+  /** Run a command line, or the last one again if nothing was typed. */
+  function submitCommand(typed: string) {
+    if (destroyed || suspended) {
+      return;
+    }
+    const { registers } = state();
+    const history = registers[":"] ?? [];
+    if (typed && typed !== history[0]) {
+      request({
+        type: "registers",
+        registers: { ...registers, ":": [typed, ...history] },
+      });
+    }
+    const line = typed || history[0] || "";
+    if (!commandLine("submit", line, typed)) {
+      runHostLine(line);
+    }
+  }
+
+  function runHostLine(line: string) {
+    if (line.trim() && !engine.runCommand(line)) {
+      report(`no such command: '${line.trim().split(/\s+/u)[0]}'`);
+    }
+  }
+
+  const hasCommandLine = options.onPrompt !== undefined;
+
+  function openCommandLine() {
+    if (!hasCommandLine) {
+      return;
+    }
+    let typed = "";
+    openPrompt({
+      kind: "command",
+      label: ":",
+      initialValue: "",
+      history: state().registers[":"] ?? [],
+      commands: typableCommandList(),
+      onInput(text, recalled) {
+        typed = text;
+        commandLine(recalled ? "recall" : "update", text);
       },
-      onCancel() {
-        applySelections(initialSelections, initialMainIndex);
-        status("Cancelled");
-      },
+      onCancel: () => void commandLine("cancel", typed),
+      onSubmit: submitCommand,
     });
   }
 
-  function context(): HelixCommandContext {
+  function syncSelection() {
+    if (destroyed || suspended) {
+      return;
+    }
+    const selection = getSelection();
+    if (!sameSelection(lastSelection, selection)) {
+      replyGeneration += 1;
+      try {
+        request({ type: "select", ...selection });
+        lastSelection = selection;
+      } catch (error) {
+        recover(error);
+      }
+    }
+  }
+
+  function snapshot(globalOnly = false): HelixSnapshot {
+    const current = state();
     return {
-      adapter,
-      mode: state.mode ?? "normal",
-      count: count(),
-      register: registerName(),
-      engine,
+      version: 1,
+      registers: current.registers,
+      search,
+      theme,
+      ...(!globalOnly && { mode, ...current.selection }),
     };
   }
 
-  function runCommandLine(value: string) {
-    const [name, ...args] = value.trim().split(/\s+/u);
-    if (!name) {
-      return;
-    }
-    const external = options.externalCommands?.[name];
-    if (!external) {
-      status(`Unknown command: ${name}`, "error");
-      return;
-    }
-    void Promise.resolve(external(context(), args)).catch((error: unknown) => {
-      status(error instanceof Error ? error.message : String(error), "error");
-    });
-  }
-
-  function runCustomCommand(key: string): boolean {
-    for (const command of options.commands ?? []) {
-      const keys = typeof command.keys === "string" ? [command.keys] : command.keys;
-      if (
-        !keys.includes(key) ||
-        (command.modes && !command.modes.includes(state.mode ?? "normal"))
-      ) {
-        continue;
-      }
-      return command.run(context()) !== false;
-    }
-    return false;
-  }
-
-  function handlePrefixedKey(key: string): boolean {
-    if (prefix === '"') {
-      selectedRegister = key;
-      prefix = "";
-      return true;
-    }
-    if (
-      prefix === "find" ||
-      prefix === "find-back" ||
-      prefix === "till" ||
-      prefix === "till-back"
-    ) {
-      findCharacter(key, prefix.includes("back"), prefix.includes("till"));
-      resetTransient();
-      return true;
-    }
-    if (prefix === "g") {
-      if (key === "g") {
-        move(() => 0);
-      } else if (key === "e") {
-        move((text) => {
-          const last = lineBounds(text, text.length);
-          return last.from === last.to && last.number > 1
-            ? lineBounds(text, last.from - 1).from
-            : last.from;
-        });
-      } else if (key === "h") {
-        move((text, head) => lineBounds(text, head).from);
-      } else if (key === "l") {
-        move((text, head) => {
-          const line = lineBounds(text, head);
-          return line.from === line.to ? line.to : previousGraphemeBreak(text, line.to);
-        });
-      } else if (key === "s") {
-        move((text, head) => {
-          const line = lineBounds(text, head);
-          const match = /\S/u.exec(text.slice(line.from, line.to));
-          return line.from + (match?.index ?? 0);
-        });
-      } else if (key === "j") {
-        moveVertical(1);
-      } else if (key === "k") {
-        moveVertical(-1);
-      } else if (key === "n") {
-        runCommandLine(":buffer-next");
-      } else if (key === "p") {
-        runCommandLine(":buffer-previous");
-      } else {
-        return false;
-      }
-      resetTransient();
-      return true;
-    }
-    if (prefix === "m") {
-      if (key === "m") {
-        matchBracket();
-        resetTransient();
-        return true;
-      }
-      if (key === "s") {
-        prefix = "surround";
-        return true;
-      }
-      if (key === "i") {
-        prefix = "match-inside";
-        return true;
-      }
-      if (key === "a") {
-        prefix = "match-around";
-        return true;
-      }
+  function changeTheme(name: string) {
+    if (!adapter.changeTheme(name)) {
       return false;
     }
-    if (prefix === "surround") {
-      surroundSelections(key);
-      resetTransient();
-      return true;
+    theme = name;
+    return true;
+  }
+
+  function syncChanges(batches: readonly (readonly HelixChange[])[], typed = false) {
+    if (destroyed || suspended) {
+      return;
     }
-    if (prefix === "match-inside" || prefix === "match-around") {
-      selectDelimiter(key, prefix === "match-around");
-      resetTransient();
-      return true;
+    const selection = getSelection();
+    replyGeneration += 1;
+    try {
+      request({ type: "edit", batches, typed, ...selection });
+      lastSelection = selection;
+    } catch (error) {
+      recover(error);
     }
-    if (prefix === "replace") {
-      replaceWithCharacter(key);
-      resetTransient();
-      return true;
+  }
+
+  function runCustom(command: HelixCommandDefinition) {
+    // A macro stores the key of the command, not the keys that it sends.
+    const previous = runningCustom;
+    runningCustom = true;
+    try {
+      return (
+        command.run({
+          adapter,
+          engine,
+          mode,
+          count: 1,
+          register: options.config?.["editor.default-yank-register"] ?? '"',
+        }) !== false
+      );
+    } finally {
+      runningCustom = previous;
     }
-    if (prefix === "left-bracket" || prefix === "right-bracket") {
-      if (key !== "Space" && key !== " ") {
-        return false;
-      }
-      insertBlankLine(prefix === "left-bracket");
-      resetTransient();
-      return true;
+  }
+
+  function handleKey(key: string) {
+    if (destroyed || suspended) {
+      return false;
     }
-    if (prefix === "space") {
-      if (key === "y") {
-        selectedRegister = "+";
-        yank();
-      } else if (key === "p" || key === "P") {
-        selectedRegister = "+";
-        paste(key === "P");
-      } else if (key === "R") {
-        selectedRegister = "+";
-        replaceWithRegister();
-      } else if (key === "c") {
-        adapter.toggleComment();
-      } else if (key === "f") {
-        runCommandLine("file_picker");
-      } else if (key === "b") {
-        runCommandLine("buffer_picker");
-      } else if (key === "/") {
-        prompt("global-search");
-      } else {
-        return false;
-      }
-      resetTransient();
-      return true;
+    if (!replaying && !/(^|-)(Shift|Control|Alt|Meta)$/u.test(key)) {
+      // A key from the user interrupts a macro that waits for the clipboard or the shell.
+      runMacros();
+      stopMacros();
     }
-    if (prefix === "z") {
+    try {
+      syncSelection();
       const command =
-        key === "t"
-          ? "line-top"
-          : key === "z"
-            ? "line-center"
-            : key === "b"
-              ? "line-bottom"
-              : undefined;
-      if (!command) {
+        !awaitingKey &&
+        options.commands?.find(
+          (command) =>
+            (!command.modes || command.modes.includes(mode)) &&
+            (typeof command.keys === "string"
+              ? command.keys === key
+              : command.keys.includes(key)),
+        );
+      if (command && runCustom(command)) {
+        request({ type: "record", key });
+        return true;
+      }
+      // hx never sees keys such as Cmd-C, which the terminal handles itself.
+      if (!bindsMeta && /(^|-)Meta-/u.test(key)) {
         return false;
       }
-      adapter.scroll(command);
-      resetTransient();
-      return true;
+      const reply = request({ type: "key", key });
+      if (reply.action.handled) {
+        if (key === "Escape") {
+          replyGeneration += 1;
+        }
+        apply(reply);
+      }
+      return (
+        reply.action.handled &&
+        (hasCommandLine || reply.action.effect?.type !== "commandLine")
+      );
+    } catch (error) {
+      recover(error);
+      return false;
     }
-    return false;
   }
 
-  function handleKey(key: string): boolean {
-    if (destroyed) {
+  function runHelixCommand(name: string) {
+    if (destroyed || suspended) {
       return false;
     }
-    if (key === "Escape" || key === "Esc") {
-      if (state.mode === "insert") {
-        const text = adapter.getDocument();
-        applySelections(
-          currentSelections().map((selection) =>
-            rangeFrom(selection) === rangeTo(selection)
-              ? toEditorSelection(selection, text)
-              : selection,
-          ),
-          adapter.getMainSelectionIndex(),
-        );
-      }
-      setMode("normal");
-      resetTransient();
-      return true;
-    }
-    if (state.mode === "insert") {
+    try {
+      syncSelection();
+      const reply = request({ type: "command", name });
+      apply(reply);
+      return reply.action.handled;
+    } catch (error) {
+      recover(error);
       return false;
     }
-    if (prefix) {
-      if (!handlePrefixedKey(key)) {
-        resetTransient();
-      }
-      return true;
+  }
+
+  function paste(text: string) {
+    if (destroyed || suspended) {
+      return;
     }
-    if (runCustomCommand(key)) {
-      resetTransient();
-      return true;
+    try {
+      syncSelection();
+      replyGeneration += 1;
+      apply(request({ type: "paste", text }));
+    } catch (error) {
+      recover(error);
     }
-    if (/^[1-9]$/u.test(key) || (countBuffer && key === "0")) {
-      countBuffer += key;
-      return true;
+  }
+
+  function reveal() {
+    if (destroyed || suspended) {
+      return;
     }
-    if (!["j", "k", "ArrowDown", "ArrowUp"].includes(key)) {
-      preferredColumns = [];
+    const { scroll } = request({ type: "reveal" }).action;
+    if (scroll) {
+      adapter.scrollWindow?.(scroll);
     }
-    let handled = true;
-    switch (key) {
-      case '"':
-        prefix = '"';
-        break;
-      case "g":
-        prefix = "g";
-        break;
-      case "z":
-        prefix = "z";
-        break;
-      case "m":
-        prefix = "m";
-        break;
-      case "Space":
-      case " ":
-        prefix = "space";
-        break;
-      case "r":
-        prefix = "replace";
-        break;
-      case "[":
-        prefix = "left-bracket";
-        break;
-      case "]":
-        prefix = "right-bracket";
-        break;
-      case "f":
-        prefix = "find";
-        break;
-      case "F":
-        prefix = "find-back";
-        break;
-      case "t":
-        prefix = "till";
-        break;
-      case "T":
-        prefix = "till-back";
-        break;
-      case "h":
-      case "ArrowLeft":
-        move((text, head) => previousGraphemeBreak(text, head));
-        break;
-      case "l":
-      case "ArrowRight":
-        move((text, head) => nextGraphemeBreak(text, head));
-        break;
-      case "j":
-      case "ArrowDown":
-        moveVertical(1);
-        break;
-      case "k":
-      case "ArrowUp":
-        moveVertical(-1);
-        break;
-      case "w":
-        moveByGroup(true);
-        break;
-      case "b":
-        moveByGroup(false);
-        break;
-      case "e":
-        moveByGroup(true);
-        break;
-      case "0":
-        move((text, head) => lineBounds(text, head).from);
-        break;
-      case "$":
-        move((text, head) => {
-          const line = lineBounds(text, head);
-          return line.from === line.to ? line.to : previousGraphemeBreak(text, line.to);
-        });
-        break;
-      case "v":
-        setMode(state.mode === "select" ? "normal" : "select");
-        break;
-      case "x":
-        selectLines();
-        break;
-      case ";":
-        collapseSelections();
-        setMode("normal");
-        break;
-      case "%":
-        selectAllDocument();
-        break;
-      case "Alt-s":
-        selectLinesSeparately();
-        break;
-      case "Alt-;":
-        reverseSelections();
-        break;
-      case "Alt-:":
-        reverseSelections(true);
-        break;
-      case ",":
-        keepMainSelection();
-        break;
-      case "(":
-        rotateMain(-1);
-        break;
-      case ")":
-        rotateMain(1);
-        break;
-      case "y":
-        yank();
-        break;
-      case "d":
-        remove(false);
-        break;
-      case "c":
-        remove(true);
-        break;
-      case "Alt-d":
-        remove(false, false);
-        break;
-      case "Alt-c":
-        remove(true, false);
-        break;
-      case "p":
-        paste(false);
-        break;
-      case "P":
-        paste(true);
-        break;
-      case "R":
-        replaceWithRegister();
-        break;
-      case "i":
-        enterInsert("before");
-        break;
-      case "a":
-        enterInsert("after");
-        break;
-      case "I":
-        enterInsert("line-start");
-        break;
-      case "A":
-        enterInsert("line-end");
-        break;
-      case "o":
-        openLine(false);
-        break;
-      case "O":
-        openLine(true);
-        break;
-      case "C":
-        duplicateSelectionsOnNextLines();
-        break;
-      case "J":
-        joinSelectedLines();
-        break;
-      case "_":
-        trimSelections();
-        break;
-      case "*": {
-        const selected = [...new Set(selectedTexts())].join("|");
-        if (selected) {
-          state.search = selected;
-          state.registers["/"] = [selected];
-        }
-        break;
-      }
-      case "u":
-        for (let repetition = 0; repetition < count(); repetition += 1) {
-          if (!adapter.undo()) {
-            break;
-          }
-        }
-        break;
-      case "U":
-        for (let repetition = 0; repetition < count(); repetition += 1) {
-          if (!adapter.redo()) {
-            break;
-          }
-        }
-        break;
-      case "Ctrl-a":
-        changeNumber(true);
-        break;
-      case "Ctrl-x":
-        changeNumber(false);
-        break;
-      case ">":
-        adapter.indent("more");
-        break;
-      case "<":
-        adapter.indent("less");
-        break;
-      case "Ctrl-c":
-        adapter.toggleComment();
-        break;
-      case "Ctrl-u":
-      case "PageUp":
-        adapter.scroll("half-page-up");
-        break;
-      case "Ctrl-d":
-      case "PageDown":
-        adapter.scroll("half-page-down");
-        break;
-      case "/":
-        prompt("search");
-        break;
-      case "s":
-        prompt("selection-search");
-        break;
-      case ":":
-        prompt("command");
-        break;
-      case "n":
-        search(activeSearch());
-        break;
-      case "N":
-        search(activeSearch(), true);
-        break;
-      case "Alt-o":
-        if (!adapter.syntax?.selectParent?.()) {
-          status("Syntax parent selection is unsupported by this adapter");
-        }
-        break;
-      case "Alt-i":
-        status("Syntax selection shrinking is unsupported by this adapter");
-        break;
-      case "Alt-n":
-        if (!adapter.syntax?.selectSibling?.("next")) {
-          status("Syntax sibling selection is unsupported by this adapter");
-        }
-        break;
-      case "Alt-p":
-        if (!adapter.syntax?.selectSibling?.("previous")) {
-          status("Syntax sibling selection is unsupported by this adapter");
-        }
-        break;
-      case "~":
-        changeCase("toggle");
-        break;
-      case "`":
-        changeCase("lower");
-        break;
-      case "Alt-`":
-        changeCase("upper");
-        break;
-      default:
-        handled = false;
+  }
+
+  function resetMode() {
+    if (destroyed || suspended) {
+      return;
     }
-    if (handled && !prefix) {
-      resetTransient();
+    stopMacros();
+    try {
+      syncSelection();
+      replyGeneration += 1;
+      apply(request({ type: "reset" }));
+    } catch (error) {
+      recover(error);
     }
-    return handled;
   }
 
   const engine: HelixEngine = {
-    getMode: () => state.mode ?? "normal",
-    setMode,
-    resetMode() {
-      setMode("normal");
-      resetTransient();
+    getMode: () => mode,
+    setMode(next) {
+      if (next !== mode) {
+        if (next === "normal") {
+          resetMode();
+        } else {
+          runHelixCommand(next === "select" ? "select_mode" : "insert_mode");
+        }
+      }
     },
+    resetMode,
     handleKey,
-    snapshot(global = false) {
-      const snapshot = copySnapshot(state);
-      if (global) {
-        delete snapshot.mode;
-        delete snapshot.selections;
-        delete snapshot.mainIndex;
-        delete snapshot.history;
-      } else {
-        snapshot.selections = currentSelections();
-        snapshot.mainIndex = adapter.getMainSelectionIndex();
-        snapshot.history = adapter.getHistory?.();
-      }
-      return snapshot;
-    },
-    applyGlobalSnapshot(snapshot) {
-      state.registers = copySnapshot(snapshot).registers;
-      state.search = snapshot.search;
-      state.theme = snapshot.theme;
-      if (snapshot.theme) {
-        adapter.changeTheme(snapshot.theme);
+    syncChanges,
+    syncSelection,
+    resync: () => recover("Unexpected editor transaction"),
+    paste,
+    reveal,
+    snapshot,
+    readRegister: (register) => state().registers[register],
+    applyGlobalSnapshot(next) {
+      request({ type: "registers", registers: next.registers });
+      search = next.search;
+      if (next.theme) {
+        changeTheme(next.theme);
       }
     },
-    readRegister(name) {
-      return state.registers[name] ? [...state.registers[name]] : undefined;
+    runHelixCommand,
+    runCommand(command) {
+      const [name, ...args] = command.trim().split(/\s+/u);
+      const handler = typedCommand(name);
+      return handler ? runExternal(handler, args) : false;
     },
-    changeTheme(theme) {
-      const changed = adapter.changeTheme(theme);
-      if (changed) {
-        state.theme = theme;
-      }
-      return changed;
-    },
+    changeTheme,
     destroy() {
-      destroyed = true;
-      resetTransient();
+      if (!destroyed) {
+        destroyed = true;
+        stopMacros();
+        clearJumpLabels();
+        send({ op: "close", id });
+      }
     },
   };
-
+  const initial = state();
+  lastSelection = getSelection();
+  // Opening an editor must not scroll the page to it.
+  apply({
+    mode,
+    selection: initial.selection,
+    awaitingKey: null,
+    action: { handled: true, changes: [] },
+  });
+  recoverableRegisters = initial.registers;
+  if (theme) {
+    changeTheme(theme);
+  }
   return engine;
 }

@@ -19,7 +19,6 @@ export interface HelixSnapshot {
   registers: Record<string, string[]>;
   search: string;
   theme?: string;
-  history?: unknown;
 }
 
 /**
@@ -34,11 +33,10 @@ export interface HelixKeyBindings {
 }
 
 export interface HelixConfig {
-  /** The `[keys]` section of an hx config, which the WASM engine adds to the default keys. */
+  /** The `[keys]` section of an hx config, which the engine adds to the default keys. */
   keys?: Partial<Record<HelixMode, HelixKeyBindings>>;
   "editor.default-yank-register"?: string;
   "editor.language"?: string;
-  "editor.line-number"?: "absolute" | "relative";
   "editor.scrolloff"?: number;
   [key: string]: unknown;
 }
@@ -48,12 +46,23 @@ export type HelixStatusEvent =
   | { type: "message"; message: string }
   | { type: "error"; message: string };
 
+/** A command that can be typed after `:`. */
+export interface HelixTypableCommand {
+  name: string;
+  aliases: readonly string[];
+  help: string;
+}
+
 export interface HelixPromptRequest {
   kind: "command" | "search" | "selection-search" | "global-search" | "shell";
   label: string;
   initialValue: string;
   /** Earlier entries from the newest, which the arrow keys go through. */
   history?: readonly string[];
+  /** What a command prompt completes. */
+  commands?: readonly HelixTypableCommand[];
+  /** The text that `Ctrl-r` inserts. */
+  readRegister?(name: string): string | undefined;
   /** `recalled` marks a value from the history. */
   onInput(value: string, recalled?: boolean): void;
   onSubmit(value: string): void;
@@ -80,7 +89,7 @@ export type HelixExternalCommand = (
   args: readonly string[],
 ) => boolean | void | Promise<boolean | void>;
 
-/** Commands of the WASM engine that only the host can run, by their name in hx. */
+/** Commands that only the host can run, by their name in hx. */
 export type HelixHostCommand =
   // Space
   | "file_picker"
@@ -166,7 +175,7 @@ export type HelixHostCommand =
   | "completion";
 
 /**
- * Runs a shell command for the WASM engine and returns its output, or throws if it fails.
+ * Runs a shell command and returns its output, or throws if it fails.
  * `input` is its standard input, which only `|`, `Alt-|` and `$` have.
  */
 export type HelixShell = (
@@ -180,57 +189,72 @@ export interface HelixEngineOptions {
   globalInit?: HelixSnapshot;
   commands?: readonly HelixCommandDefinition[];
   externalCommands?: Record<string, HelixExternalCommand>;
-  /** Only the WASM engine has the commands that use it. */
+  /** Runs the commands typed after `|`, `Alt-|`, `!`, `Alt-!` and `$`. */
   shell?: HelixShell;
   onStatus?: (event: HelixStatusEvent) => void;
   onPrompt?: (request: HelixPromptRequest) => void;
 }
 
-export type HelixScrollCommand =
-  | "cursor"
-  | "line-top"
-  | "line-center"
-  | "line-bottom"
-  | "half-page-up"
-  | "half-page-down";
-
+/** What the engine needs from an editor. */
 export interface HelixEditorAdapter {
   getDocument(): string;
   getSelections(): HelixSelection[];
   getMainSelectionIndex(): number;
-  setSelections(selections: readonly HelixSelection[], mainIndex?: number): void;
-  applyChanges(changes: readonly HelixChange[]): void;
-  operation<T>(callback: () => T): T;
-  setMode(mode: HelixMode): void;
-  undo(): boolean;
-  redo(): boolean;
+  applyTransaction(
+    changes: readonly HelixChange[],
+    /** The selections after the changes. */
+    selections: readonly HelixSelection[],
+    mainIndex: number,
+    mode: HelixMode,
+    /** Where hx draws the primary cursor, if the editor should reveal it. */
+    cursor: number | undefined,
+  ): void;
   readClipboard(): Promise<string>;
   writeClipboard(text: string): Promise<void>;
-  indent(direction: "more" | "less"): boolean;
-  toggleComment(): boolean;
-  scroll(command: HelixScrollCommand): boolean;
   changeTheme(theme: string): boolean;
-  /** Move from an offset to the next CodeMirror character-group boundary. */
-  moveByGroup?(offset: number, forward: boolean): number;
-  /** Move by visual lines while preserving the editor's native goal column. */
-  moveVertically?(
-    offset: number,
-    amount: number,
-    goalColumn?: number,
-  ): { offset: number; goalColumn: number };
-  getHistory?(): unknown;
-  setHistory?(history: unknown): void;
-  syntax?: {
-    selectParent?(): boolean;
-    selectSibling?(direction: "next" | "previous"): boolean;
-  };
+  getViewport?(): { columns: number; tabWidth: number; wrap: boolean };
+  /** Measure the visible rows, or only the first one unless `everyRow` is set. */
+  getWindow?(everyRow: boolean): HelixWindow | undefined;
+  /** Put the row starting at `top` and the column `left` at the edges of the view. */
+  scrollWindow?(target: { top?: number; left?: number }): void;
+  /** Returns how to remove the labels. */
+  showJumpLabels?(labels: readonly { at: number; label: string }[]): () => void;
+  /** Show which register records a macro. */
+  showRecording?(register: string | undefined): void;
+  /** Replay a macro once the editor shows the result of the current key. */
+  afterKey?(run: () => void): void;
+}
+
+/** What is visible of an editor. */
+export interface HelixWindow {
+  height: number;
+  /** Document offsets where the visible rows start. */
+  rows: number[];
+  /** Whether the editor cannot scroll further down. */
+  atEnd?: boolean;
+  /** The first visible column. */
+  left?: number;
 }
 
 export interface HelixEngine {
   getMode(): HelixMode;
   setMode(mode: HelixMode): void;
   resetMode(): void;
+  /** Returns whether the key did something. */
   handleKey(key: string): boolean;
+  /** Run a command by its name in an hx config, such as `undo`, whatever the keys do. */
+  runHelixCommand(name: string): boolean;
+  /** Run a command of the host as if it was typed after `:`. */
+  runCommand(command: string): boolean;
+  /** Paste text as a terminal does, in any mode. */
+  paste(text: string): void;
+  /** `typed` marks changes that the user entered, which `.` repeats. */
+  syncChanges(batches: readonly (readonly HelixChange[])[], typed?: boolean): void;
+  syncSelection(): void;
+  /** Read the whole text again after changes that are not known. */
+  resync(): void;
+  /** Apply the scroll margins after the user edited the text without a key binding. */
+  reveal(): void;
   snapshot(global?: boolean): HelixSnapshot;
   applyGlobalSnapshot(snapshot: HelixSnapshot): void;
   readRegister(name: string): readonly string[] | undefined;
