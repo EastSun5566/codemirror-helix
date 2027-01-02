@@ -6,19 +6,18 @@
   "scripts": {
     "build": "pnpm -r run build",
     "build:lib": "pnpm -r --filter \"./packages/*\" run build",
-    "build:wasm": "sh experiments/helix-wasm/build.sh && pnpm run build:lib",
+    "build:wasm": "sh engine/build.sh && pnpm run build:lib",
     "demo": "pnpm --filter codemirror-helix-cm6-playground run dev",
     "demo:cm5": "pnpm --filter codemirror-helix-cm5-playground run dev",
     "format": "oxfmt",
     "lint": "oxfmt --check && oxlint",
-    "test": "pnpm run test:core && pnpm run test:cm5 && pnpm run test:cm6",
+    "test": "pnpm run test:core && pnpm run test:cm5",
     "test:core": "pnpm --filter codemirror-helix-core run test",
     "test:cm5": "pnpm --filter codemirror-helix-cm5 run test",
-    "test:cm6": "pnpm --filter codemirror-helix run test",
     "test:package": "node .github/scripts/test-package.mjs",
-    "test:wasm": "pnpm --filter helix-wasm-preview run test",
+    "test:wasm": "pnpm --filter codemirror-helix-core run test:wasm && pnpm --filter helix-parity run test",
     "typecheck": "pnpm --filter codemirror-helix-core run build && pnpm -r run typecheck",
-    "pack:check": "pnpm -r --filter \"./packages/*\" --filter \"!codemirror-helix\" exec pnpm pack --dry-run"
+    "pack:check": "pnpm -r --filter \"./packages/*\" exec pnpm pack --dry-run"
   },
   "devDependencies": {
     "npm": "11.21.1",

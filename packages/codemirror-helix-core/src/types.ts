@@ -48,12 +48,23 @@ export type HelixStatusEvent =
   | { type: "message"; message: string }
   | { type: "error"; message: string };
 
+/** A command that can be typed after `:`. */
+export interface HelixTypableCommand {
+  name: string;
+  aliases: readonly string[];
+  help: string;
+}
+
 export interface HelixPromptRequest {
   kind: "command" | "search" | "selection-search" | "global-search" | "shell";
   label: string;
   initialValue: string;
   /** Earlier entries from the newest, which the arrow keys go through. */
   history?: readonly string[];
+  /** What a command prompt completes. */
+  commands?: readonly HelixTypableCommand[];
+  /** The text that `Ctrl-r` inserts. */
+  readRegister?(name: string): string | undefined;
   /** `recalled` marks a value from the history. */
   onInput(value: string, recalled?: boolean): void;
   onSubmit(value: string): void;

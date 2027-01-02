@@ -10,9 +10,22 @@ import type {
   HelixPromptRequest,
   HelixSelection,
   HelixSnapshot,
+  HelixTypableCommand,
 } from "./types.js";
 import { previousGraphemeBreak } from "./text.js";
+import type { HelixWindow } from "./dom.js";
 import { browserWasi } from "./wasm-wasi.js";
+
+export {
+  createHelixPanel,
+  helixJumpLabelElement,
+  isTerminalKey,
+  measureHelixWindow,
+  normalizeHelixKey,
+  scrollHelixPage,
+  type HelixPanel,
+  type HelixWindow,
+} from "./dom.js";
 
 declare const runtimeBrand: unique symbol;
 
@@ -85,16 +98,6 @@ export function loadHelix(options: LoadHelixOptions = {}): Promise<HelixRuntime>
   }));
 }
 
-export interface HelixWindow {
-  height: number;
-  /** Document offsets where the visible rows start. */
-  rows: number[];
-  /** Whether the editor cannot scroll further down. */
-  atEnd?: boolean;
-  /** The first visible column. */
-  left?: number;
-}
-
 export interface WasmEditorAdapter extends HelixEditorAdapter {
   getViewport?(): { columns: number; tabWidth: number; wrap: boolean };
   /** Measure the visible rows, or only the first one unless `everyRow` is set. */
@@ -102,22 +105,10 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
   showJumpLabels?(labels: readonly { at: number; label: string }[]): () => void;
   /** Put the row starting at `top` and the column `left` at the edges of the view. */
   scrollWindow?(target: { top?: number; left?: number }): void;
-  /** `run` returns whether Helix itself defines the command. */
-  openCommandPanel?(
-    run: HelixCommandLine,
-    text: string,
-    commands: readonly HelixTypableCommand[],
-  ): void;
-  /** Run the text typed after `:` in a macro as if the command panel submitted it. */
-  submitCommand?(run: HelixCommandLine, text: string): void;
-  /** Run the command line of a key, if Helix itself does not define its command. */
-  runCommandLine?(line: string): void;
   /** Replay a macro once the editor shows the result of the current key. */
   afterKey?(run: () => void): void;
   /** Show which register records a macro. */
   showRecording?(register: string | undefined): void;
-  /** Find a command that `externalCommands` does not define. */
-  getExternalCommand?(name: string): HelixExternalCommand | undefined;
   applyTransaction?(
     changes: readonly HelixChange[],
     selections: readonly HelixSelection[],
@@ -130,24 +121,6 @@ export interface WasmEditorAdapter extends HelixEditorAdapter {
 }
 
 type PromptPhase = "update" | "recall" | "submit" | "cancel";
-
-/**
- * Runs the text after `:`, or previews it with "update", or with "recall" if it comes from
- * the history. Pass `typed` if the user typed something else, such as nothing to repeat the
- * last command.
- */
-export type HelixCommandLine = (
-  phase: PromptPhase,
-  text: string,
-  typed?: string,
-) => boolean;
-
-/** A command typed after `:` that Helix itself runs. */
-export interface HelixTypableCommand {
-  name: string;
-  aliases: readonly string[];
-  help: string;
-}
 
 export interface WasmHelixEngine extends HelixEngine {
   /** `typed` marks changes that the user entered, which `.` repeats. */
@@ -247,6 +220,41 @@ const typableCommands: Partial<Record<HelixHostCommand, string>> = {
   goto_previous_buffer: ":buffer-previous",
 };
 
+/** The aliases in hx of the commands that the host runs. */
+const hostAliases = new Map(
+  Object.entries({
+    "buffer-close": ["bc", "bclose"],
+    "buffer-close-all": ["bca", "bcloseall"],
+    "buffer-close-others": ["bco", "bcloseother"],
+    "buffer-next": ["bn", "bnext"],
+    "buffer-previous": ["bp", "bprev"],
+    format: ["fmt"],
+    hsplit: ["hs", "sp"],
+    "hsplit-new": ["hnew"],
+    move: ["mv"],
+    new: ["n"],
+    open: ["o", "edit", "e"],
+    quit: ["q"],
+    "quit-all": ["qa"],
+    read: ["r"],
+    reload: ["rl"],
+    "reload-all": ["rla"],
+    update: ["u"],
+    vsplit: ["vs"],
+    "vsplit-new": ["vnew"],
+    write: ["w"],
+    "write-all": ["wa"],
+    "write-buffer-close": ["wbc"],
+    "write-quit": ["wq", "x"],
+    "write-quit-all": ["wqa", "xa"],
+  }).flatMap(([name, aliases]) =>
+    aliases.flatMap((alias) => [
+      [alias, name] as const,
+      [`${alias}!`, `${name}!`] as const,
+    ]),
+  ),
+);
+
 /** Commands that need to know every visible row. */
 const rowCommands = /\b(goto_window_(top|center|bottom)|goto_word|extend_to_word)\b/u;
 
@@ -271,69 +279,6 @@ function sameSelection(a: Selections, b: Selections) {
         range.anchor === b.selections[i].anchor && range.head === b.selections[i].head,
     )
   );
-}
-
-export function normalizeHelixKey(event: KeyboardEvent) {
-  const key = event.key === " " ? "Space" : event.key === "Esc" ? "Escape" : event.key;
-  return [
-    ...(event.ctrlKey ? ["Ctrl"] : []),
-    ...(event.altKey ? ["Alt"] : []),
-    ...(event.metaKey ? ["Meta"] : []),
-    ...(event.shiftKey && key.length > 1 ? ["Shift"] : []),
-    key,
-  ].join("-");
-}
-
-/** @internal Measure the text rows of a vertically scrolled CodeMirror view. */
-export function measureHelixWindow(
-  bounds: {
-    top: number;
-    bottom: number;
-    textTop: number;
-    textBottom: number;
-    lineHeight: number;
-  },
-  positionAt: (y: number) => number | undefined,
-  everyRow = true,
-): HelixWindow | undefined {
-  const { top, bottom, textTop, textBottom, lineHeight } = bounds;
-  if (lineHeight <= 0 || bottom <= top) {
-    return;
-  }
-  const height = Math.max(1, Math.floor((bottom - top + 0.5) / lineHeight));
-  const rows: number[] = [];
-  for (let i = 0; i < (everyRow ? height : 1); i += 1) {
-    const y = Math.max(top, textTop) + i * lineHeight + 0.5;
-    if (y >= Math.min(bottom, textBottom)) {
-      break;
-    }
-    const position = positionAt(y);
-    if (position !== undefined && rows.at(-1) !== position) {
-      rows.push(position);
-    }
-  }
-  return { height, rows };
-}
-
-/** @internal Scroll the page for an editor that grows with its content instead. */
-export function scrollHelixPage(scroller: Element, y: number) {
-  const { documentElement, defaultView } = scroller.ownerDocument;
-  const { top, bottom } = scroller.getBoundingClientRect();
-  const distance = y - Math.max(0, top);
-  const below = Math.max(0, bottom - documentElement.clientHeight);
-  const above = Math.min(0, top);
-  defaultView?.scrollBy(0, Math.max(above, Math.min(below, distance)));
-}
-
-/** @internal Render a label without moving the text or changing its wrapping. */
-export function helixJumpLabelElement(doc: Document, label: string) {
-  const wrapper = doc.createElement("span");
-  wrapper.className = "cm-helix-jump-label";
-  wrapper.setAttribute("aria-hidden", "true");
-  const text = doc.createElement("span");
-  text.textContent = label;
-  wrapper.append(text);
-  return wrapper;
 }
 
 /** Connect an editor transaction adapter to a private Rust session. */
@@ -552,9 +497,33 @@ export function createWasmEngine(
 
   function externalCommand(name: string) {
     const commands = options.externalCommands ?? {};
-    return Object.hasOwn(commands, name)
-      ? commands[name]
-      : adapter.getExternalCommand?.(name);
+    return Object.hasOwn(commands, name) ? commands[name] : undefined;
+  }
+
+  /** Find the command of the host for a name typed after `:`. */
+  function typedCommand(name: string) {
+    for (const known of [name, hostAliases.get(name)]) {
+      const handler = known && (externalCommand(`:${known}`) ?? externalCommand(known));
+      if (handler) {
+        return handler;
+      }
+    }
+  }
+
+  /** What can be typed after `:`. */
+  function typableCommandList(): HelixTypableCommand[] {
+    const own = send!({ op: "commands" }) as HelixTypableCommand[];
+    const names = new Set(own.map(({ name }) => name));
+    const external = Object.keys(options.externalCommands ?? {})
+      .filter((name) => name.startsWith(":") && !names.has(name.slice(1)))
+      .map((name) => ({
+        name: name.slice(1),
+        aliases: [...hostAliases].flatMap(([alias, command]) =>
+          `:${command}` === name ? [alias] : [],
+        ),
+        help: "",
+      }));
+    return [...own, ...external];
   }
 
   function hostCommand(name: HelixHostCommand) {
@@ -655,10 +624,12 @@ export function createWasmEngine(
     }
   }
 
-  function openPrompt(
-    prompt: HelixPromptRequest,
-    open = (text: string) => options.onPrompt?.({ ...prompt, initialValue: text }),
-  ) {
+  function openPrompt(request: HelixPromptRequest) {
+    const prompt: HelixPromptRequest = {
+      ...request,
+      readRegister: (name) => engine.readRegister(name)?.[0],
+    };
+    const open = (text: string) => options.onPrompt?.({ ...prompt, initialValue: text });
     if (replaying) {
       macroPrompt = { prompt, text: "", open };
     } else {
@@ -693,11 +664,7 @@ export function createWasmEngine(
       return;
     }
     if (effect.type === "typed") {
-      if (adapter.runCommandLine) {
-        adapter.runCommandLine(effect.line);
-      } else {
-        runHostLine(effect.line);
-      }
+      runHostLine(effect.line);
       return;
     }
     if (effect.type === "commandLine") {
@@ -825,6 +792,10 @@ export function createWasmEngine(
     return outputs;
   }
 
+  /**
+   * Run the text after `:`, or preview it, if Helix itself defines the command. `typed` is
+   * what the user typed, which is nothing to repeat the last command.
+   */
   function commandLine(phase: PromptPhase, text: string, typed = text) {
     if (destroyed || suspended) {
       return false;
@@ -836,8 +807,6 @@ export function createWasmEngine(
     apply(reply);
     return true;
   }
-
-  const commandHistory = () => state().registers[":"] ?? [];
 
   /** Run a command line, or the last one again if nothing was typed. */
   function submitCommand(typed: string) {
@@ -864,43 +833,26 @@ export function createWasmEngine(
     }
   }
 
-  const hasCommandLine =
-    adapter.openCommandPanel !== undefined ||
-    (options.onPrompt !== undefined && options.externalCommands !== undefined);
+  const hasCommandLine = options.onPrompt !== undefined;
 
   function openCommandLine() {
     if (!hasCommandLine) {
       return;
     }
     let typed = "";
-    const prompt: HelixPromptRequest = {
+    openPrompt({
       kind: "command",
       label: ":",
       initialValue: "",
-      history: commandHistory(),
+      history: state().registers[":"] ?? [],
+      commands: typableCommandList(),
       onInput(text, recalled) {
         typed = text;
         commandLine(recalled ? "recall" : "update", text);
       },
       onCancel: () => void commandLine("cancel", typed),
-      onSubmit(command) {
-        if (adapter.submitCommand) {
-          adapter.submitCommand(commandLine, command);
-        } else {
-          submitCommand(command);
-        }
-      },
-    };
-    openPrompt(
-      prompt,
-      adapter.openCommandPanel &&
-        ((text) =>
-          adapter.openCommandPanel?.(
-            commandLine,
-            text,
-            send!({ op: "commands" }) as HelixTypableCommand[],
-          )),
-    );
+      onSubmit: submitCommand,
+    });
   }
 
   function syncSelection() {
@@ -1098,7 +1050,7 @@ export function createWasmEngine(
     runHelixCommand,
     runCommand(command) {
       const [name, ...args] = command.trim().split(/\s+/u);
-      const handler = externalCommand(name);
+      const handler = typedCommand(name);
       return handler ? runExternal(handler, args) : false;
     },
     changeTheme,

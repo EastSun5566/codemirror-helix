@@ -10,13 +10,16 @@ import {
   type HelixEngineOptions,
   type HelixEngine,
   type HelixMode,
-  type HelixPromptRequest,
   type HelixSelection,
   type HelixSnapshot,
   type HelixStatusEvent,
   previousGraphemeBreak,
 } from "codemirror-helix-core";
-import { normalizeHelixKey } from "codemirror-helix-core/wasm";
+import {
+  createHelixPanel,
+  isTerminalKey,
+  normalizeHelixKey,
+} from "codemirror-helix-core/wasm";
 
 export type {
   HelixCommandDefinition,
@@ -51,106 +54,6 @@ export interface HelixCm5Controller {
 
 const directEditOrigins = new Set(["+input", "+delete", "paste", "cut"]);
 
-function createPanel(editor: CodeMirror.Editor) {
-  const wrapper = editor.getWrapperElement();
-  const panel = document.createElement("div");
-  panel.className = "cm-helix-panel";
-
-  const mode = document.createElement("span");
-  mode.className = "cm-helix-mode";
-  mode.setAttribute("aria-label", "Helix mode");
-
-  const message = document.createElement("span");
-  message.className = "cm-helix-message";
-  message.setAttribute("role", "status");
-  message.setAttribute("aria-live", "polite");
-  message.setAttribute("aria-atomic", "true");
-
-  const recording = document.createElement("span");
-  recording.className = "cm-helix-recording";
-
-  const promptHost = document.createElement("div");
-  promptHost.className = "cm-helix-prompt-host";
-  panel.append(mode, message, promptHost, recording);
-  wrapper.append(panel);
-
-  function showPrompt(request: HelixPromptRequest, selectText: boolean) {
-    promptHost.replaceChildren();
-    const form = document.createElement("form");
-    form.className = "cm-helix-prompt";
-    const id = `cm-helix-prompt-${Math.random().toString(36).slice(2)}`;
-    const label = document.createElement("label");
-    label.htmlFor = id;
-    label.textContent = request.label;
-    const input = document.createElement("input");
-    input.id = id;
-    input.type = "text";
-    input.autocomplete = "off";
-    input.spellcheck = false;
-    input.value = request.initialValue;
-    form.append(label, input);
-    promptHost.append(form);
-
-    const close = (restoreFocus = true) => {
-      promptHost.replaceChildren();
-      if (restoreFocus) {
-        editor.focus();
-      }
-    };
-    input.addEventListener("input", () => request.onInput(input.value));
-    const history = request.history ?? [];
-    let entry: number | undefined;
-    input.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      const key = normalizeHelixKey(event);
-      const older = key === "ArrowUp" || key === "Ctrl-p";
-      if ((older || key === "ArrowDown" || key === "Ctrl-n") && !event.isComposing) {
-        event.preventDefault();
-        if (history.length) {
-          // As in hx, going forward first starts at the oldest entry.
-          entry = older
-            ? Math.min((entry ?? -1) + 1, history.length - 1)
-            : Math.max((entry ?? history.length) - 1, 0);
-          input.value = history[entry];
-          request.onInput(input.value, true);
-        }
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        request.onCancel();
-        close();
-      }
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      request.onSubmit(input.value);
-      close();
-    });
-    input.focus();
-    if (selectText) {
-      input.select();
-    }
-  }
-
-  return {
-    element: panel,
-    setMode(value: HelixMode) {
-      mode.textContent = value.toUpperCase();
-    },
-    setMessage(value: string) {
-      message.textContent = value;
-    },
-    setRecording(register?: string) {
-      recording.textContent = register === undefined ? "" : `[${register}]`;
-    },
-    showPrompt,
-    destroy() {
-      panel.remove();
-    },
-  };
-}
-
 export function helix(
   editor: CodeMirror.Editor,
   options: HelixCm5Options = {},
@@ -176,7 +79,8 @@ export function attachHelix(
   const originalModeAttribute = wrapper.getAttribute("data-helix-mode");
   const hadRootClass = wrapper.classList.contains("cm-helix");
   const hadFatCursorClass = wrapper.classList.contains("cm-fat-cursor");
-  const panel = createPanel(editor);
+  const panel = createHelixPanel(wrapper.ownerDocument, () => editor.focus());
+  wrapper.append(panel.element);
   const clearMessage = () => panel.setMessage("");
   // As in hx, any input clears the last message, so listen before the engine reports one.
   editor.on("mousedown", clearMessage);
@@ -349,7 +253,7 @@ export function attachHelix(
       if (event.type === "mode") {
         panel.setMode(event.mode);
       } else {
-        panel.setMessage(event.message);
+        panel.setMessage(event.message, event.type === "error");
       }
       options.onStatus?.(event);
     },
@@ -377,8 +281,7 @@ export function attachHelix(
       return;
     }
     const key = normalizeHelixKey(event);
-    // A terminal does not report a lone modifier or keys such as Cmd-C.
-    if (!/(^|-)((Shift|Control|Alt|Meta)$|Meta-)/u.test(key)) {
+    if (isTerminalKey(key)) {
       clearMessage();
     }
     const handled = engine.handleKey(key);

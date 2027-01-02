@@ -168,7 +168,6 @@ export function helix(
       },
       {
         ...engineOptions,
-        externalCommands: engineOptions.externalCommands ?? {},
         shell: options.shell,
       },
     );

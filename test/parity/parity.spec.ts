@@ -8,10 +8,11 @@ import { parts } from "./wdio.conf.ts";
 import type CodeMirror from "codemirror";
 import type { EditorView } from "@codemirror/view";
 import type { HelixConfig, HelixKeyBindings } from "codemirror-helix-core";
+import type { HelixCm6Controller } from "@eastsun5566/codemirror-helix-cm6";
 
 declare global {
   interface Window {
-    helixWasmPoc: {
+    helixParity: {
       cm5: CodeMirror.Editor;
       cm6: EditorView;
       calls: [name: string, argument: unknown][];
@@ -23,8 +24,7 @@ declare global {
         scrolloff?: number,
         keys?: HelixConfig["keys"],
       ): void;
-      readRegister(name: "cm5" | "cm6", register: string): readonly string[] | undefined;
-      getMode(name: "cm5" | "cm6"): string | undefined;
+      controller(name: "cm5" | "cm6"): HelixCm6Controller;
     };
   }
 }
@@ -2250,8 +2250,10 @@ interface ProbeResult {
   register: string[] | null;
 }
 
-const probe = process.env.HELIX_PARITY_HX;
-const smoke = process.env.HELIX_SMOKE_HX ?? "hx";
+// Where build-native.sh puts native hx, with and without the probe.
+const target = fileURLToPath(new URL("../../engine/target", import.meta.url));
+const probe = join(target, "native/target/debug/hx");
+const release = join(target, "native-hx");
 const languageExtensions = {
   json: "json",
   javascript: "js",
@@ -2332,7 +2334,7 @@ function keyTables(keys: HelixKeyBindings, path: string): string {
 }
 
 function nativeResult(fixture: Fixture, executable?: string) {
-  const cwd = mkdtempSync(join(tmpdir(), "helix-wasm-parity-"));
+  const cwd = mkdtempSync(join(tmpdir(), "helix-parity-"));
   try {
     const filename = `input.${fixture.language ? languageExtensions[fixture.language] : "txt"}`;
     writeFileSync(join(cwd, filename), fixture.text);
@@ -2364,7 +2366,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
       "expect",
       [
         fileURLToPath(new URL("./native-hx.exp", import.meta.url)),
-        executable ?? smoke,
+        executable ?? release,
         `${filename}:${fixture.start.join(":")}`,
         fixture.register ?? '"',
         ...keys,
@@ -2374,6 +2376,7 @@ function nativeResult(fixture: Fixture, executable?: string) {
         timeout: 15000,
         env: {
           ...process.env,
+          HELIX_RUNTIME: join(target, "native/runtime"),
           XDG_CONFIG_HOME: cwd,
           XDG_CACHE_HOME: cwd,
           ...(fixture.window && { HELIX_PARITY_ROWS: String(fixture.window.rows + 2) }),
@@ -2440,9 +2443,9 @@ async function focusInWindow(
 ) {
   await browser.execute(
     async (editor, windowConfig, startLine, wrapWidth) => {
-      const { cm5, cm6 } = window.helixWasmPoc;
+      const { cm5, cm6 } = window.helixParity;
       if (!windowConfig) {
-        window.helixWasmPoc[editor].focus();
+        window.helixParity[editor].focus();
         return;
       }
       const frame = () =>
@@ -2495,7 +2498,7 @@ async function focusInWindow(
 
 describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
   before(async () => {
-    for (const executable of [smoke, probe].filter((path) => path !== undefined)) {
+    for (const executable of [release, probe]) {
       const version = execFileSync(executable, ["--version"], { encoding: "utf8" });
       expect(version).toContain("25.07.1 (a05c151b)");
     }
@@ -2512,12 +2515,12 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
   });
 
   it("groups composition edits into one Rust undo without intercepting composing keys", async () => {
-    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    await browser.execute(() => window.helixParity.reset("one two\n", 0));
     for (const name of ["cm5", "cm6"] as const) {
-      await browser.execute((name) => window.helixWasmPoc[name].focus(), name);
+      await browser.execute((name) => window.helixParity[name].focus(), name);
       await press("i");
       await browser.execute((name) => {
-        const { cm5, cm6 } = window.helixWasmPoc;
+        const { cm5, cm6 } = window.helixParity;
         const input = name === "cm5" ? cm5.getInputField() : cm6.contentDOM;
         input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
         input.dispatchEvent(
@@ -2547,12 +2550,15 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         );
       }, name);
       expect(
-        await browser.execute((name) => window.helixWasmPoc.getMode(name), name),
+        await browser.execute(
+          (name) => window.helixParity.controller(name).getMode(),
+          name,
+        ),
       ).toEqual("insert");
       await press("Escape");
       await press("u");
       const doc = await browser.execute((name) => {
-        const { cm5, cm6 } = window.helixWasmPoc;
+        const { cm5, cm6 } = window.helixParity;
         return name === "cm5" ? cm5.getValue() : cm6.state.doc.toString();
       }, name);
       expect(doc).toEqual("one two\n");
@@ -2565,7 +2571,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
       spacer.style.height = "3000px";
       document.body.prepend(spacer);
       window.scrollTo(0, 0);
-      window.helixWasmPoc.reset("one\ntwo\n", 0);
+      window.helixParity.reset("one\ntwo\n", 0);
       for (let i = 0; i < 3; i += 1) {
         await new Promise((resolve) => requestAnimationFrame(resolve));
       }
@@ -2576,87 +2582,165 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     expect(scrolled).toBe(0);
   });
 
-  it("clears the CM5 message with the next input", async () => {
-    await browser.execute(() => {
-      window.helixWasmPoc.reset("one two\n", 0);
-      window.helixWasmPoc.cm5.focus();
+  const editors = ["cm5", "cm6"] as const;
+  const open = (name: "cm5" | "cm6", text = "one two\n") =>
+    browser.execute(
+      (name, text) => {
+        window.helixParity.reset(text, 0);
+        window.helixParity[name].focus();
+      },
+      name,
+      text,
+    );
+  const registers = (name: "cm5" | "cm6", register: string) =>
+    browser.execute(
+      (name, register) => window.helixParity.controller(name).readRegister(register),
+      name,
+      register,
+    );
+
+  for (const name of editors) {
+    it(`clears the message with the next input in ${name}`, async () => {
+      await open(name);
+      const message = $(`#${name} .cm-helix-message`);
+      const fail = async () => {
+        for (const key of ['"', "z", "q"]) {
+          await press(key);
+        }
+        await expect(message).toHaveText("Register [z] empty");
+      };
+      for (const key of ["l", "Ctrl-s", "Alt-;", "Shift-Tab", "Paste:x"]) {
+        await fail();
+        await press(key);
+        const next = key === "Ctrl-s" ? "Selection saved to jumplist" : "";
+        await expect(message).toHaveText(next);
+      }
+      await fail();
+      await browser.action("key").down(Key.Shift).up(Key.Shift).perform();
+      await expect(message).toHaveText("Register [z] empty");
+      await $(name === "cm5" ? "#cm5 .CodeMirror-line" : "#cm6 .cm-line").click();
+      await expect(message).toHaveText("");
     });
-    const message = $("#cm5 .cm-helix-message");
-    const fail = async () => {
-      for (const key of ['"', "z", "q"]) {
+
+    it(`goes back to the oldest command first with ArrowDown in ${name}`, async () => {
+      await open(name);
+      for (const key of [...typed("1"), ...typed("open  x"), ...typed("open  x"), ":"]) {
         await press(key);
       }
-      await expect(message).toHaveText("Register [z] empty");
-    };
-    for (const key of ["l", "Ctrl-s", "Alt-;", "Shift-Tab", "Paste:x"]) {
-      await fail();
+      const input = $(`#${name} .cm-helix-prompt input`);
+      for (const [key, value] of [
+        ["ArrowDown", "1"],
+        ["ArrowUp", "1"],
+        ["Ctrl-n", "open  x"],
+        ["Ctrl-n", "open  x"],
+        ["Ctrl-p", "1"],
+      ]) {
+        await press(key);
+        await expect(input).toHaveValue(value);
+      }
+      await press("Escape");
+      expect(await registers(name, ":")).toEqual(["open  x", "1"]);
+    });
+
+    it(`completes commands and inserts registers in the prompt of ${name}`, async () => {
+      await open(name);
+      const input = $(`#${name} .cm-helix-prompt input`);
+      const help = $(`#${name} .cm-helix-completion-help`);
+      for (const key of ["e", "y", ":", "r", "e", "f", "Tab"]) {
+        await press(key);
+      }
+      await expect(input).toHaveValue("reflow");
+      await expect(help).toHaveText(expect.stringContaining("Hard-wrap"));
+      for (const key of ["Escape", ":", "b", "n", "Tab"]) {
+        await press(key);
+      }
+      await expect(input).toHaveValue("buffer-next");
+      await expect(help).toHaveText("Aliases: bn, bnext");
+      for (const key of ["Escape", ...typed("get text-width")]) {
+        await press(key);
+      }
+      await expect($(`#${name} .cm-helix-message`)).toHaveText("80");
+      for (const key of [":", "x", "Ctrl-r", '"']) {
+        await press(key);
+      }
+      await expect(input).toHaveValue("xone");
+      // Leaving the prompt with the mouse cancels it.
+      await $(name === "cm5" ? "#cm5 .CodeMirror-line" : "#cm6 .cm-line").click();
+      await expect(input).not.toBeExisting();
+      expect(await registers(name, ":")).toEqual(["get text-width"]);
+      await press("i");
+      expect(
+        await browser.execute(
+          (name) => window.helixParity.controller(name).getMode(),
+          name,
+        ),
+      ).toBe("insert");
+    });
+  }
+
+  it("draws the cursors of CM6 as blocks", async () => {
+    await open("cm6", "a🙂b\n\nc");
+    const cursors = async () =>
+      browser.execute(() =>
+        [...document.querySelectorAll("#cm6 .cm-helix-cursor")].map(
+          ({ textContent }) => textContent,
+        ),
+      );
+    for (const [key, drawn, position] of [
+      ["l", ["🙂"], "1:2"],
+      ["v", ["🙂"], "1:2"],
+      ["l", ["b"], "1:3"],
+      ["l", [" "], "1:4"],
+      ["Escape", [" "], "1:4"],
+      ["j", [" "], "2:1"],
+      ["%", ["c"], "3:1"],
+      ["Alt-s", ["b", " ", "c"], "1:3"],
+      ["i", ["a", " ", "c"], "1:1"],
+    ] as const) {
       await press(key);
-      const next = key === "Ctrl-s" ? "Selection saved to jumplist" : "";
-      await expect(message).toHaveText(next);
+      expect({ key, drawn: await cursors() }).toEqual({ key, drawn });
+      await expect($("#cm6 .cm-helix-position")).toHaveText(position);
     }
-    await fail();
-    await browser.action("key").down(Key.Shift).up(Key.Shift).perform();
-    await expect(message).toHaveText("Register [z] empty");
-    await $("#cm5 .CodeMirror-line").click();
-    await expect(message).toHaveText("");
   });
 
-  it("goes back to the oldest command first with ArrowDown in CM5", async () => {
-    await browser.execute(() => {
-      window.helixWasmPoc.reset("one two\n", 0);
-      window.helixWasmPoc.cm5.focus();
+  it("changes the theme and restores a snapshot in CM6", async () => {
+    await open("cm6");
+    const color = () =>
+      browser.execute(() => getComputedStyle(window.helixParity.cm6.dom).color);
+    const message = $("#cm6 .cm-helix-message");
+    const before = await color();
+    for (const key of typed("theme tinted")) {
+      await press(key);
+    }
+    expect(await color()).not.toBe(before);
+    for (const key of typed("theme")) {
+      await press(key);
+    }
+    await expect(message).toHaveText("tinted");
+    for (const key of typed("theme nope")) {
+      await press(key);
+    }
+    await expect(message).toHaveText("Could not load theme: nope");
+    for (const key of ["e", "y"]) {
+      await press(key);
+    }
+    const shared = await browser.execute(() => {
+      const demo = window.helixParity;
+      const snapshot = demo.controller("cm6").snapshot(true);
+      demo.reset("new", 0);
+      // The controller is there as soon as the editor is.
+      demo.controller("cm6").applyGlobalSnapshot(snapshot);
+      return demo.controller("cm6").snapshot();
     });
-    for (const key of [...typed("1"), ...typed("open  x"), ...typed("open  x"), ":"]) {
-      await press(key);
-    }
-    const input = $("#cm5 .cm-helix-prompt input");
-    for (const [key, value] of [
-      ["ArrowDown", "1"],
-      ["ArrowUp", "1"],
-      ["Ctrl-n", "open  x"],
-      ["Ctrl-n", "open  x"],
-      ["Ctrl-p", "1"],
-    ]) {
-      await press(key);
-      await expect(input).toHaveValue(value);
-    }
-    await press("Escape");
-    expect(
-      await browser.execute(() => window.helixWasmPoc.readRegister("cm5", ":")),
-    ).toEqual(["open  x", "1"]);
-  });
-
-  it("completes the commands of Helix and keeps their history in CM6", async () => {
-    await browser.execute(() => {
-      window.helixWasmPoc.reset("one two\n", 0);
-      window.helixWasmPoc.cm6.focus();
-    });
-    const input = $("#cm6 .cm-hx-command-input");
-    for (const key of [":", "r", "e", "f", "Tab"]) {
-      await press(key);
-    }
-    await expect(input).toHaveValue("reflow");
-    await expect($("#cm6 .cm-hx-command-help")).toHaveText(
-      expect.stringContaining("Hard-wrap"),
-    );
-    for (const key of ["Escape", ...typed("get text-width")]) {
-      await press(key);
-    }
-    await expect($("#cm6 .cm-hx-command-panel")).toHaveText(
-      expect.stringContaining("80"),
-    );
-    // A yank changes the registers, but not what was typed before.
-    for (const key of ["y", ...typed("noop"), "y", ":", "ArrowUp", "ArrowUp"]) {
-      await press(key);
-    }
-    await expect(input).toHaveValue("get text-width");
-    await press("Escape");
+    expect(shared.registers['"']).toEqual(["one"]);
+    expect(shared.theme).toBe("tinted");
+    expect(await color()).not.toBe(before);
   });
 
   it("shows the register of a macro while it is recorded", async () => {
-    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    await browser.execute(() => window.helixParity.reset("one two\n", 0));
     for (const name of ["cm5", "cm6"] as const) {
-      await browser.execute((name) => window.helixWasmPoc[name].focus(), name);
+      await browser.execute((name) => window.helixParity[name].focus(), name);
       const shown = () =>
         browser.execute(
           (name) => document.querySelector(`#${name}`)!.textContent!.includes("[a]"),
@@ -2676,16 +2760,16 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
   });
 
   it("runs the host commands of both editors and reports missing ones", async () => {
-    await browser.execute(() => window.helixWasmPoc.reset("one two\n", 0));
+    await browser.execute(() => window.helixParity.reset("one two\n", 0));
     for (const name of ["cm5", "cm6"] as const) {
       await browser.execute((name) => {
-        window.helixWasmPoc.calls.length = 0;
-        window.helixWasmPoc[name].focus();
+        window.helixParity.calls.length = 0;
+        window.helixParity[name].focus();
       }, name);
       for (const key of [" ", "f", "3", "g", "n", " ", "/", "t", "w", "o", "Enter"]) {
         await press(key);
       }
-      expect(await browser.execute(() => window.helixWasmPoc.calls)).toEqual([
+      expect(await browser.execute(() => window.helixParity.calls)).toEqual([
         ["file_picker", 1],
         [":buffer-next", 3],
         ["global_search", "two"],
@@ -2743,7 +2827,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
       }
       await browser.execute(
         (text, cursor, wrapWidth, language, scrolloff, keys) =>
-          window.helixWasmPoc.reset(
+          window.helixParity.reset(
             text,
             cursor,
             wrapWidth ?? undefined,
@@ -2787,7 +2871,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         }
         const result = await browser.execute(
           (name, register) => {
-            const demo = window.helixWasmPoc;
+            const demo = window.helixParity;
             const { cm5, cm6 } = demo;
             const state =
               name === "cm5"
@@ -2817,8 +2901,8 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
                 ({ anchor, head }) =>
                   state.main.anchor === anchor && state.main.head === head,
               ),
-              mode: demo.getMode(name) ?? "unknown",
-              register: demo.readRegister(name, register) ?? null,
+              mode: demo.controller(name).getMode(),
+              register: demo.controller(name).readRegister(register) ?? null,
             };
           },
           editor,

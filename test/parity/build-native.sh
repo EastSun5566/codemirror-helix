@@ -2,6 +2,8 @@
 set -eu
 
 cd "$(dirname "$0")"
+probe="$(pwd)/native-probe.patch"
+cd ../../engine
 root=$(pwd)
 upstream="$root/target/upstream"
 native="$root/target/native"
@@ -16,16 +18,16 @@ test "$(git -C "$native" rev-parse HEAD)" = "$revision"
 
 # Build the normal binary for the smoke test before adding the read-only probe.
 if [ ! -x "$root/target/native-hx" ]; then
-    if git -C "$native" apply --reverse --check "$root/native-probe.patch" 2>/dev/null; then
-        git -C "$native" apply --reverse "$root/native-probe.patch"
+    if git -C "$native" apply --reverse --check "$probe" 2>/dev/null; then
+        git -C "$native" apply --reverse "$probe"
     fi
     cargo +stable build --locked --manifest-path "$native/Cargo.toml" -p helix-term --bin hx
     cp "$native/target/debug/hx" "$root/target/native-hx"
 fi
-if git -C "$native" apply --check "$root/native-probe.patch" 2>/dev/null; then
-    git -C "$native" apply "$root/native-probe.patch"
+if git -C "$native" apply --check "$probe" 2>/dev/null; then
+    git -C "$native" apply "$probe"
 else
-    git -C "$native" apply --reverse --check "$root/native-probe.patch"
+    git -C "$native" apply --reverse --check "$probe"
 fi
 cargo +stable build --locked --manifest-path "$native/Cargo.toml" -p helix-term --bin hx
 

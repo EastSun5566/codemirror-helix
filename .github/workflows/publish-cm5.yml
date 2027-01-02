@@ -37,18 +37,14 @@ jobs:
           rustup target add wasm32-wasip1
           sudo apt-get update
           sudo apt-get install -y expect
-          sh experiments/helix-wasm/build.sh
-          sh experiments/helix-wasm/build-native.sh
+          sh engine/build.sh
+          sh test/parity/build-native.sh
       - run: pnpm run lint
       - run: pnpm run build:lib
       - run: pnpm run test:core
       - run: pnpm run test:cm5
       - if: startsWith(github.ref_name, 'wasm-v')
         run: pnpm run test:wasm
-        env:
-          HELIX_PARITY_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native/target/debug/hx
-          HELIX_SMOKE_HX: ${{ github.workspace }}/experiments/helix-wasm/target/native-hx
-          HELIX_RUNTIME: ${{ github.workspace }}/experiments/helix-wasm/target/native/runtime
       - run: pnpm run test:package
       - name: Validate synchronized versions and tag
         run: node .github/scripts/check-release.mjs "${GITHUB_REF_NAME}"

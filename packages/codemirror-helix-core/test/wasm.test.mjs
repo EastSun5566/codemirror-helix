@@ -974,23 +974,32 @@ test("typed shell commands need the shell of the host", async () => {
   ]);
 });
 
-test("the command panel lists the commands that Helix runs", () => {
-  let listed = [];
-  const app = session(
-    "one\n",
-    undefined,
-    {},
-    {
-      openCommandPanel: (_run, _text, commands) => (listed = commands),
+test("the command line lists and runs the commands of Helix and the host", () => {
+  const calls = [];
+  const record = (name) => (_context, args) => calls.push([name, ...args]);
+  let prompt;
+  const app = session("one\n", undefined, {
+    onPrompt: (request) => (prompt = request),
+    externalCommands: {
+      ":write": record("write"),
+      ":sort": record("sort"),
+      file_picker: record("file_picker"),
     },
-  );
+  });
   app.engine.handleKey(":");
-  const names = listed.flatMap(({ name, aliases }) => [name, ...aliases]);
+  const names = prompt.commands.flatMap(({ name, aliases }) => [name, ...aliases]);
   assert.equal(new Set(names).size, names.length);
-  assert.ok(
-    ["goto", "g", "sort", "set-option", "set", "|"].every((n) => names.includes(n)),
-  );
-  assert.ok(listed.every(({ help }) => help.length > 0));
+  for (const name of ["goto", "g", "sort", "set-option", "set", "|", "write", "w"]) {
+    assert.ok(names.includes(name), name);
+  }
+  assert.ok(!names.includes("file_picker"));
+  prompt.onSubmit("w  a b");
+  app.engine.handleKey(":");
+  prompt.onSubmit("sort");
+  app.engine.handleKey(":");
+  prompt.onSubmit("w!");
+  assert.deepEqual(calls, [["write", "a", "b"]]);
+  assert.deepEqual(app.errors.at(-1), "no such command: 'w!'");
 });
 
 test("macros record prompts and typed text, and report their state", async () => {

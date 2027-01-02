@@ -1,4 +1,15 @@
-import type { EditorView } from "@codemirror/view";
+import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import type { Extension } from "@codemirror/state";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { EditorView, lineNumbers } from "@codemirror/view";
+import { solarizedLight } from "@ddietr/codemirror-themes/solarized-light";
+import { tokyoNight } from "@ddietr/codemirror-themes/tokyo-night";
+import {
+  getHelix,
+  helix,
+  loadHelix,
+  type HelixRuntime,
+} from "@eastsun5566/codemirror-helix-cm6";
 import type { SlTabPanel } from "@shoelace-style/shoelace";
 import type { SlTabGroup } from "@shoelace-style/shoelace";
 
@@ -14,7 +25,7 @@ const filePickerOptions = fileNames.map((value: string) => ({ value }));
 window.customElements.define("hx-picker", Picker);
 window.customElements.define("hx-debug", Debug);
 
-let codemirror: typeof import("./codemirror");
+let runtime: HelixRuntime;
 
 let currentTheme =
   localStorage.getItem("cm-hx-theme") ??
@@ -48,11 +59,10 @@ function initShoelace() {
     (window as any).view = view;
 
     if (changed) {
-      const prevView = state.editors.get(state.tabs[old])!.view;
-
-      view.dispatch(...codemirror.globalStateSync(prevView.state), {
-        effects: codemirror.resetMode,
-      });
+      const previous = getHelix(state.editors.get(state.tabs[old])!.view)!;
+      const helix = getHelix(view)!;
+      helix.applyGlobalSnapshot(previous.snapshot(true));
+      helix.resetMode();
     }
 
     const callback = state.callback;
@@ -62,14 +72,9 @@ function initShoelace() {
   });
 }
 
-const debugPlugin = () =>
-  codemirror.ViewPlugin.define((view) => {
-    return {
-      update(_viewUpdate) {
-        updateDebug(debugEl, view);
-      },
-    };
-  });
+const debugPlugin = EditorView.updateListener.of(({ view }) =>
+  updateDebug(debugEl, view),
+);
 
 const state = {
   editors: new Map<string, { view: EditorView; panel: SlTabPanel; tab: SlTab }>(),
@@ -90,48 +95,27 @@ if (import.meta.env.DEV) {
   });
 }
 
-const themes = [
-  {
-    name: "default",
-    extension: (cm: typeof codemirror) => [
-      cm.syntaxHighlighting(cm.defaultHighlightStyle),
-    ],
-  },
-  {
-    name: "one-dark",
-    extension: (cm: typeof codemirror) => cm.oneDark,
-    dark: true,
-  },
-  {
-    name: "solarized-light",
-    extension: () => () =>
-      import("@ddietr/codemirror-themes/solarized-light").then(
-        (mod) => mod.solarizedLight,
-      ),
-  },
-  {
-    name: "tokio-night",
-    extension: () => () =>
-      import("@ddietr/codemirror-themes/tokyo-night").then((mod) => mod.tokyoNight),
-    dark: true,
-  },
-];
+const themes: Record<string, Extension> = {
+  default: syntaxHighlighting(defaultHighlightStyle),
+  "one-dark": oneDark,
+  "solarized-light": solarizedLight,
+  "tokyo-night": tokyoNight,
+};
 
-const darkTheme =
-  currentTheme != null && themes.find((theme) => theme.name === currentTheme)?.dark;
+const isDark = (theme: string) => ["one-dark", "tokyo-night"].includes(theme);
+
+if (!Object.hasOwn(themes, currentTheme)) {
+  currentTheme = "default";
+}
 
 {
-  if (darkTheme) {
+  if (isDark(currentTheme)) {
     document.documentElement.style.colorScheme = "dark";
   }
 
   const loaded = Promise.all([
-    import("./codemirror").then((mod) => {
-      codemirror = mod;
-
-      if (import.meta.env.DEV) {
-        (window as any).codemirror = codemirror;
-      }
+    loadHelix().then((loaded) => {
+      runtime = loaded;
     }),
     import("./shoelace").then(() => initShoelace()),
     // @ts-ignore
@@ -139,7 +123,7 @@ const darkTheme =
   ]);
 
   if (import.meta.env.DEV) {
-    main("packages/codemirror-helix/src/lib.ts").catch((error) => {
+    main("packages/codemirror-helix-cm6/src/index.ts").catch((error) => {
       console.error(error);
     });
   } else {
@@ -194,229 +178,180 @@ async function createView(file: string, doc: string, parent: HTMLElement) {
 
   const config = configFromInput();
 
-  const view = new codemirror.EditorView({
-    state: codemirror.EditorState.create({
-      doc,
-      extensions: [
-        codemirror.pathRegister.of(file),
-        codemirror.externalCommands.of({
-          buffer_picker() {
-            const picker = createPicker(view, (value) => {
-              tabGroup.show(value);
-            });
-
-            picker.initOptions(
-              state.tabs.map((value) => {
-                const active = state.tabs[state.active] === value;
-
-                return { value, label: active ? `⁎ ${value}` : `  ${value}` };
-              }),
-            );
-          },
-          file_picker() {
-            const picker = createPicker(view, (value) => {
-              const editor = state.editors.get(value);
-
-              if (editor) {
-                tabGroup.show(value);
-
-                return;
-              }
-
-              createViewPanel(value).catch((error) => console.error(error));
-            });
-
-            picker.initOptions(filePickerOptions);
-          },
-          ":buffer-next"() {
-            const index = state.active!;
-
-            const next = (index + 1) % state.editors.size;
-
-            const editor = state.editors.get(state.tabs[next])!;
-
-            tabGroup.show(editor.panel.name);
-          },
-          ":buffer-previous"() {
-            const index = state.active!;
-
-            const next = (index - 1 + state.editors.size) % state.editors.size;
-
-            const editor = state.editors.get(state.tabs[next])!;
-
-            tabGroup.show(editor.panel.name);
-          },
-          ":buffer-close": {
-            handler(buffers) {
-              const nonexistent = buffers?.filter((name) => !state.tabs.includes(name));
-
-              const nonexistentError = nonexistent?.length
-                ? `cannot close non-existent buffers: ${nonexistent.join(", ")}`
-                : undefined;
-              const errorMessage = {
-                message: nonexistentError ?? "Unable to close last buffer",
-                error: true,
-              };
-
-              if (state.editors.size <= 1) {
-                return errorMessage;
-              }
-
-              const toClose = buffers?.length
-                ? buffers.flatMap((name) => {
-                    const index = state.tabs.indexOf(name);
-                    return index >= 0 ? [[index, state.tabs[index]] as const] : [];
-                  })
-                : [[state.active, state.tabs[state.active]] as const];
-
-              toClose.sort(([indexA], [indexB]) =>
-                indexA < indexB ? -1 : indexA > indexB ? 1 : 0,
-              );
-
-              let closeError = false;
-
-              if (toClose.length >= state.editors.size) {
-                closeError = true;
-
-                toClose.length = state.editors.size - 1;
-              }
-
-              if (toClose.length === 0) {
-                return errorMessage;
-              }
-
-              let next = -1;
-
-              const toCloseSet = new Set(toClose.map(([index]) => index));
-
-              {
-                for (let i = 0; i < state.tabs.length; i++) {
-                  if (toCloseSet.has(i)) {
-                    continue;
-                  }
-
-                  if (i > state.active) {
-                    if (next === -1) {
-                      next = i;
-                    }
-
-                    break;
-                  } else {
-                    next = i;
-                  }
-                }
-              }
-
-              const nextFile = state.tabs[next];
-
-              const callback = () => {
-                for (const [, file] of toClose) {
-                  const editor = state.editors.get(file)!;
-                  state.editors.delete(file);
-
-                  state.tabs.splice(state.tabs.indexOf(file), 1);
-
-                  editor.panel.remove();
-                  editor.tab.remove();
-
-                  editor.view.destroy();
-                }
-
-                state.active = state.tabs.indexOf(nextFile);
-              };
-
-              if (next !== state.active) {
-                state.callback = callback;
-                tabGroup.show(state.tabs[next]);
-              } else {
-                callback();
-              }
-
-              if (closeError) {
-                return errorMessage;
-              }
-            },
-            autocomplete(args) {
-              const last = args.at(-1)!;
-
-              return state.tabs.filter((name) => name.startsWith(last));
-            },
-          },
-          global_search() {
-            return { message: "global search is not implemented", error: true };
-          },
-        }),
-        codemirror.helix({
-          themes: themes.map((theme) => ({
-            ...theme,
-            extension: theme.extension(codemirror),
-          })),
-          config: { ...config, theme: currentTheme },
-        }),
-        config?.["playground.line-wrap"] ? [codemirror.EditorView.lineWrapping] : [],
-        codemirror.themeListener.of((theme) => {
-          localStorage.setItem("cm-hx-theme", theme.name);
-          debugEl.theme = theme.name;
-          currentTheme = theme.name;
-
-          if (Boolean(darkTheme) !== Boolean(theme.dark)) {
-            window.location.reload();
-          }
-        }),
-        debugPlugin().extension,
-        ...(await chooseSyntax(file)),
-        codemirror.lineNumbers(),
-        codemirror.commands.of([
-          {
-            name: "write",
-            aliases: ["w"],
-            help: "Writes the current document to local storage",
-            handler(view) {
-              const doc = view.state.doc.toString();
-              setPersistedFile(file, doc);
-            },
-          },
-          {
-            name: "reset",
-            help: "Resets all stored documents and settings",
-            handler() {
-              let index = 0;
-
-              while (true) {
-                const key = localStorage.key(index);
-
-                if (key == null) {
-                  break;
-                }
-
-                if (!key.startsWith("cm-hx-")) {
-                  index++;
-                  continue;
-                }
-
-                localStorage.removeItem(key);
-              }
-
-              window.location.reload();
-            },
-          },
-          ...Array.from({ length: import.meta.env.DEV ? 20 : 0 }, (_, i) => {
-            return {
-              name: `test-${i}`,
-              help: `Test command #${i}`,
-              handler() {
-                return { message: "handled" };
-              },
-            };
-          }),
-        ]),
-      ],
-    }),
+  return new EditorView({
+    doc,
+    extensions: [
+      helix({
+        runtime,
+        themes,
+        config: {
+          ...config,
+          theme: currentTheme,
+          "editor.language": helixLanguage(file),
+        },
+        externalCommands: {
+          file_picker: () => pickFile(),
+          buffer_picker: () => pickBuffer(),
+          ":buffer-next": () => showBuffer(1),
+          ":buffer-previous": () => showBuffer(-1),
+          ":buffer-close": (_context, names) => closeBuffers(names),
+          ":theme": (_context, [name]) => changeTheme(name),
+          ":write": ({ adapter }) => setPersistedFile(file, adapter.getDocument()),
+          ":reset": () => resetStorage(),
+        },
+      }),
+      config?.["playground.line-wrap"] ? EditorView.lineWrapping : [],
+      debugPlugin,
+      await chooseSyntax(file),
+      lineNumbers(),
+    ],
     parent,
     root: document,
   });
+}
 
-  return view;
+function activeView() {
+  return state.editors.get(state.tabs[state.active])!.view;
+}
+
+function pickBuffer() {
+  const picker = createPicker(activeView(), (value) => tabGroup.show(value));
+  picker.initOptions(
+    state.tabs.map((value, i) => ({
+      value,
+      label: `${i === state.active ? "⁎" : " "} ${value}`,
+    })),
+  );
+}
+
+function pickFile() {
+  const picker = createPicker(activeView(), (value) => {
+    if (state.editors.has(value)) {
+      tabGroup.show(value);
+    } else {
+      createViewPanel(value).catch((error) => console.error(error));
+    }
+  });
+  picker.initOptions(filePickerOptions);
+}
+
+function showBuffer(step: number) {
+  const { length } = state.tabs;
+  tabGroup.show(state.tabs[(state.active + step + length) % length]);
+}
+
+function closeBuffers(buffers: readonly string[]) {
+  const nonexistent = buffers.filter((name) => !state.tabs.includes(name));
+
+  const nonexistentError = nonexistent?.length
+    ? `cannot close non-existent buffers: ${nonexistent.join(", ")}`
+    : undefined;
+  const error = new Error(nonexistentError ?? "Unable to close last buffer");
+
+  if (state.editors.size <= 1) {
+    throw error;
+  }
+
+  const toClose = buffers.length
+    ? buffers.flatMap((name) => {
+        const index = state.tabs.indexOf(name);
+        return index >= 0 ? [[index, state.tabs[index]] as const] : [];
+      })
+    : [[state.active, state.tabs[state.active]] as const];
+
+  toClose.sort(([indexA], [indexB]) => (indexA < indexB ? -1 : indexA > indexB ? 1 : 0));
+
+  let closeError = false;
+
+  if (toClose.length >= state.editors.size) {
+    closeError = true;
+
+    toClose.length = state.editors.size - 1;
+  }
+
+  if (toClose.length === 0) {
+    throw error;
+  }
+
+  let next = -1;
+
+  const toCloseSet = new Set(toClose.map(([index]) => index));
+
+  {
+    for (let i = 0; i < state.tabs.length; i++) {
+      if (toCloseSet.has(i)) {
+        continue;
+      }
+
+      if (i > state.active) {
+        if (next === -1) {
+          next = i;
+        }
+
+        break;
+      } else {
+        next = i;
+      }
+    }
+  }
+
+  const nextFile = state.tabs[next];
+
+  const callback = () => {
+    for (const [, file] of toClose) {
+      const editor = state.editors.get(file)!;
+      state.editors.delete(file);
+
+      state.tabs.splice(state.tabs.indexOf(file), 1);
+
+      editor.panel.remove();
+      editor.tab.remove();
+
+      editor.view.destroy();
+    }
+
+    state.active = state.tabs.indexOf(nextFile);
+  };
+
+  if (next !== state.active) {
+    state.callback = callback;
+    tabGroup.show(state.tabs[next]);
+  } else {
+    callback();
+  }
+
+  if (closeError) {
+    throw error;
+  }
+}
+
+function changeTheme(name?: string) {
+  if (!name || !getHelix(activeView())!.changeTheme(name)) {
+    throw new Error(`Choose a theme: ${Object.keys(themes).join(", ")}`);
+  }
+  localStorage.setItem("cm-hx-theme", name);
+  debugEl.theme = name;
+  const reload = isDark(name) !== isDark(currentTheme);
+  currentTheme = name;
+  if (reload) {
+    window.location.reload();
+  }
+}
+
+function resetStorage() {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("cm-hx-")) {
+      localStorage.removeItem(key);
+    }
+  }
+  window.location.reload();
+}
+
+/** The language of the Tree-sitter grammar for a file, if the WASM build includes one. */
+function helixLanguage(file: string) {
+  return { json: "json", js: "javascript", mjs: "javascript", ts: "typescript" }[
+    file.split(".").at(-1)!
+  ];
 }
 
 function getPersistedFile(file: string) {
@@ -531,9 +466,8 @@ function configFromStorage() {
 }
 
 function updateDebug(el: Debug, view: EditorView) {
-  el.registers = view.state.field(codemirror.registersField);
+  el.registers = getHelix(view)?.snapshot(true).registers ?? {};
   el.selection = view.state.selection;
-  el.history = view.state.field(codemirror.historyField);
 }
 
 async function chooseSyntax(file: string) {
@@ -541,11 +475,9 @@ async function chooseSyntax(file: string) {
 
   switch (ext) {
     case "ts": {
-      return [
-        codemirror.javascript({
-          typescript: true,
-        }),
-      ];
+      return import("@codemirror/lang-javascript").then(({ javascript }) => [
+        javascript({ typescript: true }),
+      ]);
     }
     case "html": {
       return import("@codemirror/lang-html").then(({ html }) => [html()]);

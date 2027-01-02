@@ -2,5 +2,5 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "printWidth": 90,
   "sortPackageJson": false,
-  "ignorePatterns": ["pnpm-lock.yaml", "experiments/helix-wasm/target/**"]
+  "ignorePatterns": ["pnpm-lock.yaml", "engine/target/**"]
 }

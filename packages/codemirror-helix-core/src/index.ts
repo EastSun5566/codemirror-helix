@@ -30,4 +30,5 @@ export type {
   HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
+  HelixTypableCommand,
 } from "./types.js";

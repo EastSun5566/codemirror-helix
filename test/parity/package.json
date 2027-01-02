@@ -1,16 +1,13 @@
 {
-  "name": "helix-wasm-preview",
+  "name": "helix-parity",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test test/*.test.mjs && wdio run ./wdio.conf.ts"
+    "test": "wdio run ./wdio.conf.ts"
   },
   "dependencies": {
-    "@codemirror/commands": "catalog:",
-    "@codemirror/language": "catalog:",
-    "@codemirror/search": "catalog:",
     "@codemirror/state": "catalog:",
     "@codemirror/view": "catalog:",
     "@eastsun5566/codemirror-helix-cm6": "0.2.0-alpha.1",

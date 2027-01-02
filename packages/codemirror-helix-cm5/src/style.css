@@ -3,6 +3,7 @@
   --helix-panel-foreground: #f3f4f6;
   --helix-panel-muted: #aeb6c4;
   --helix-panel-accent: #9ece6a;
+  --helix-panel-error: #ff8a80;
   --helix-panel-height: 1.75rem;
 }
 
@@ -72,8 +73,15 @@
   white-space: nowrap;
 }
 
+.cm-helix-message.cm-helix-error {
+  color: var(--helix-panel-error);
+}
+
 .cm-helix-prompt-host:empty,
-.cm-helix-recording:empty {
+.cm-helix-recording:empty,
+.cm-helix-position:empty,
+.cm-helix-completions:empty,
+.cm-helix-completion-help:empty {
   display: none;
 }
 
@@ -82,7 +90,7 @@
   font-weight: 700;
 }
 
-.cm-helix-prompt {
+.cm-helix-prompt label {
   align-items: center;
   display: flex;
   gap: 0.375rem;
@@ -103,6 +111,32 @@
 .cm-helix-prompt input:focus-visible {
   border-bottom-color: var(--helix-panel-accent);
   box-shadow: 0 0.125rem 0 var(--helix-panel-accent);
+}
+
+.cm-helix-completions {
+  background: var(--helix-panel-background);
+  bottom: 100%;
+  box-sizing: border-box;
+  column-gap: 1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  left: 0;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 0.25rem 0.5rem;
+  position: absolute;
+  right: 0;
+}
+
+.cm-helix-completion-help {
+  border-bottom: 0.0625rem solid var(--helix-panel-muted);
+  grid-column: 1 / -1;
+  white-space: pre-wrap;
+}
+
+.cm-helix-selected {
+  color: var(--helix-panel-accent);
+  font-weight: 700;
 }
 
 .cm-helix[data-helix-mode="normal"] .CodeMirror-cursor,

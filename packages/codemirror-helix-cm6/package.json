@@ -15,20 +15,18 @@
   ],
   "exports": {
     ".": {
-      "types": "./dist/wasm.d.ts",
-      "import": "./dist/wasm.js"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "scripts": {
-    "build": "sh ./build.sh"
+    "build": "rm -rf ./dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "codemirror-helix-core": "0.2.0-alpha.1"
   },
   "peerDependencies": {
-    "@codemirror/commands": "^6.0.0",
-    "@codemirror/language": "^6.0.0",
-    "@codemirror/search": "^6.2.0",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.22.0"
   },
@@ -38,10 +36,18 @@
     "directory": "packages/codemirror-helix-cm6"
   },
   "devDependencies": {
-    "@codemirror/commands": "catalog:",
-    "@codemirror/language": "catalog:",
-    "@codemirror/search": "catalog:",
     "@codemirror/state": "catalog:",
-    "@codemirror/view": "catalog:"
-  }
+    "@codemirror/view": "catalog:",
+    "typescript": "catalog:"
+  },
+  "sideEffects": false,
+  "keywords": [
+    "code",
+    "editor",
+    "helix",
+    "codemirror",
+    "codemirror6"
+  ],
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js"
 }

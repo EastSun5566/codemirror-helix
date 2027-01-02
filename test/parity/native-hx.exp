@@ -8,7 +8,7 @@ set env(TERM) xterm-256color
 set rows 24
 if {[info exists env(HELIX_PARITY_ROWS)]} { set rows $env(HELIX_PARITY_ROWS) }
 set stty_init "rows $rows columns 100"
-log_user [info exists env(HELIX_POC_DEBUG)]
+log_user [info exists env(HELIX_PARITY_DEBUG)]
 spawn $executable --config hx.toml --log hx.log $input
 # Without an answer, hx waits two seconds for the terminal to tell which keys it supports.
 expect -ex "\u001b\[c" {send -- "\u001b\[?62c"} \

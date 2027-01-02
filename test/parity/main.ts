@@ -4,11 +4,15 @@ import "codemirror-helix-cm5/style.css";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import type { HelixConfig } from "codemirror-helix-core";
-import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5/wasm";
 import {
-  externalCommands,
+  helix as cm5Helix,
+  loadHelix,
+  type HelixCm5WasmOptions,
+} from "codemirror-helix-cm5/wasm";
+import {
+  getHelix,
   helix as cm6Helix,
-  readRegister,
+  type HelixCm6Options,
 } from "@eastsun5566/codemirror-helix-cm6";
 
 const samples = new Map([
@@ -57,9 +61,9 @@ async function start() {
   let cm6: EditorView | undefined;
   /** The commands that the editors passed on to this page. */
   const calls: [name: string, argument: unknown][] = [];
-  const record = (name: string) => (argument: unknown) => {
+  function record(name: string, argument: unknown) {
     calls.push([name, argument]);
-  };
+  }
 
   function reset(
     text: string,
@@ -85,27 +89,26 @@ async function start() {
     };
     cm5.setValue(text);
     cm5.setCursor(cm5.posFromIndex(cursor), undefined, { scroll: false });
-    controller = cm5Helix(cm5, {
+    const options = {
       runtime,
       config,
       shell,
       externalCommands: {
-        file_picker: ({ count }) => record("file_picker")(count),
-        ":buffer-next": ({ count }) => record(":buffer-next")(count),
-        global_search: (_context, [query]) => record("global_search")(query),
+        file_picker: ({ count }) => record("file_picker", count),
+        ":buffer-next": ({ count }) => record(":buffer-next", count),
+        global_search: (_context, [query]) => record("global_search", query),
       },
-    });
+    } satisfies HelixCm5WasmOptions & HelixCm6Options;
+    controller = cm5Helix(cm5, options);
     cm6?.destroy();
     cm6 = new EditorView({
       doc: text,
       selection: EditorSelection.cursor(cursor),
       parent: cm6Host,
       extensions: [
-        cm6Helix({ runtime, config, shell }),
-        externalCommands.of({
-          file_picker: record("file_picker"),
-          ":buffer-next": record(":buffer-next"),
-          global_search: record("global_search"),
+        cm6Helix({
+          ...options,
+          themes: { plain: [], tinted: EditorView.theme({ "&": { color: "navy" } }) },
         }),
         ...(wrapWidth ? [EditorView.lineWrapping] : []),
       ],
@@ -127,25 +130,14 @@ async function start() {
       return cm6!;
     },
     reset,
-    getMode(name: "cm5" | "cm6") {
-      if (name === "cm5") {
-        return controller?.getMode();
-      }
-      const status = cm6Host.querySelector(".cm-hx-status-panel span")?.textContent;
-      return status === "INS" ? "insert" : status === "SEL" ? "select" : "normal";
-    },
-    readRegister(name: "cm5" | "cm6", register: string) {
-      return name === "cm5"
-        ? controller!.readRegister(register)
-        : readRegister(cm6!.state, register)?.map((value) => value.toString());
-    },
+    controller: (name: "cm5" | "cm6") => (name === "cm5" ? controller! : getHelix(cm6!)!),
   };
 }
 
 const status = document.querySelector<HTMLElement>("#status")!;
 void start().then(
   (editors) => {
-    Object.assign(window, { helixWasmPoc: editors });
+    Object.assign(window, { helixParity: editors });
     status.textContent = "Helix WASM ready";
   },
   (error: unknown) => {
