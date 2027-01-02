@@ -1,19 +1,20 @@
 # codemirror-helix-core
 
-Editor-independent Helix engine with no DOM or CodeMirror dependency.
+What the Helix bindings for [CodeMirror 5](https://www.npmjs.com/package/codemirror-helix-cm5)
+and [CodeMirror 6](https://www.npmjs.com/package/@eastsun5566/codemirror-helix-cm6) share: the
+engine of Helix as WebAssembly, and the status line with its prompts. Use one of those
+packages for an editor.
+
+To connect another editor, write a
+[`HelixEditorAdapter`](https://github.com/EastSun5566/codemirror-helix/blob/master/packages/codemirror-helix-core/src/types.ts).
+It reads the text and the selections, and applies what the engine answers:
 
 ```ts
-import { createHelixEngine, type HelixEditorAdapter } from "codemirror-helix-core";
+import { createHelixEngine, loadHelix } from "codemirror-helix-core";
 
-const engine = createHelixEngine(adapter satisfies HelixEditorAdapter);
+const engine = createHelixEngine(await loadHelix(), adapter);
 engine.handleKey("w");
 ```
-
-Adapters provide document, selection, edit, clipboard, history, scrolling, and
-optional syntax capabilities.
-
-The WASM preview exposes `loadHelix()` from `codemirror-helix-core/wasm`. The
-returned runtime can be shared by multiple CM5 and CM6 editors.
 
 The `.wasm` contains MPL-2.0 code from [Helix 25.07.1](https://github.com/helix-editor/helix/tree/a05c151bb6e8e9c65ec390b0ae2afe7a5efd619b).
 The [build scripts, Rust source, patches and dependency lockfile](https://github.com/EastSun5566/codemirror-helix/tree/master/engine)
@@ -21,7 +22,7 @@ are also available under MPL-2.0. For a particular npm release, use the matching
 `wasm-v<version>` Git tag. The licences of the Rust crates
 and Tree-sitter grammars that it contains are in `dist/licenses`.
 
-## Behavior of the WASM engine
+## Behavior
 
 The keys do what they do in hx 25.07.1, with these notes. The comparison with native hx covers
 the motions, selections, edits, history, search and text objects.

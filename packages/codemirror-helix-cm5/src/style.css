@@ -73,6 +73,10 @@
   white-space: nowrap;
 }
 
+.cm-helix-message:empty {
+  flex: 0;
+}
+
 .cm-helix-message.cm-helix-error {
   color: var(--helix-panel-error);
 }

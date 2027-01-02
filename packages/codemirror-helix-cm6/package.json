@@ -7,7 +7,7 @@
   "contributors": [
     "Roberto Vidal"
   ],
-  "description": "Helix Rust/WASM bindings for CodeMirror 6",
+  "description": "Helix bindings for CodeMirror 6",
   "files": [
     "dist",
     "LICENSE",

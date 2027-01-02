@@ -15,28 +15,27 @@ import {
   type PluginValue,
   type ViewUpdate,
 } from "@codemirror/view";
-import type {
-  HelixChange,
-  HelixCommandDefinition,
-  HelixConfig,
-  HelixExternalCommand,
-  HelixMode,
-  HelixSelection,
-  HelixShell,
-  HelixSnapshot,
-  HelixStatusEvent,
-} from "codemirror-helix-core";
 import {
+  createHelixEngine,
   createHelixPanel,
-  createWasmEngine,
   isTerminalKey,
   measureHelixWindow,
   normalizeHelixKey,
   scrollHelixPage,
+  systemClipboard,
+  type HelixChange,
+  type HelixCommandDefinition,
+  type HelixConfig,
+  type HelixEditorAdapter,
+  type HelixEngine,
+  type HelixExternalCommand,
+  type HelixMode,
   type HelixRuntime,
-  type WasmEditorAdapter,
-  type WasmHelixEngine,
-} from "codemirror-helix-core/wasm";
+  type HelixSelection,
+  type HelixShell,
+  type HelixSnapshot,
+  type HelixStatusEvent,
+} from "codemirror-helix-core";
 import {
   blockCursor,
   cursorOf,
@@ -48,13 +47,13 @@ import {
   setMode,
 } from "./decorations.js";
 
-export { loadHelix } from "codemirror-helix-core/wasm";
-export type { HelixRuntime } from "codemirror-helix-core/wasm";
+export { loadHelix } from "codemirror-helix-core";
 export type {
   HelixCommandDefinition,
   HelixConfig,
   HelixExternalCommand,
   HelixMode,
+  HelixRuntime,
   HelixShell,
   HelixSnapshot,
   HelixStatusEvent,
@@ -85,7 +84,7 @@ export interface HelixCm6Options {
 }
 
 export type HelixCm6Controller = Pick<
-  WasmHelixEngine,
+  HelixEngine,
   | "getMode"
   | "resetMode"
   | "snapshot"
@@ -111,12 +110,12 @@ function linePadding(view: EditorView) {
   return style ? parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) : 0;
 }
 
-/** Connects one editor to its session of the WASM engine. */
+/** Connects one editor to its session of the engine. */
 class HelixPlugin implements PluginValue {
   readonly panel;
   /** Space below the text, so that the last line can be scrolled to the top. */
   room = 0;
-  private engine?: WasmHelixEngine;
+  private engine?: HelixEngine;
   private starting = false;
   private destroyed = false;
   private theme: string | undefined;
@@ -140,7 +139,7 @@ class HelixPlugin implements PluginValue {
       // Opening the session updates the editor, whose listeners can ask for it.
       this.starting = true;
       const { config, init, globalInit, commands, shell } = this.options;
-      this.engine = createWasmEngine(this.options.runtime, this.adapter(), {
+      this.engine = createHelixEngine(this.options.runtime, this.adapter(), {
         config,
         init,
         globalInit,
@@ -162,40 +161,16 @@ class HelixPlugin implements PluginValue {
     return this.engine;
   }
 
-  private adapter(): WasmEditorAdapter {
+  private adapter(): HelixEditorAdapter {
     const { view } = this;
-    const run = (command: string) => () => this.engine?.runHelixCommand(command) ?? false;
-    const scrolls = {
-      cursor: () => {
-        this.engine?.reveal();
-        return true;
-      },
-      "line-top": run("align_view_top"),
-      "line-center": run("align_view_center"),
-      "line-bottom": run("align_view_bottom"),
-      "half-page-up": run("page_cursor_half_up"),
-      "half-page-down": run("page_cursor_half_down"),
-    };
     return {
       getDocument: () => view.state.doc.toString(),
       getSelections: () =>
         view.state.selection.ranges.map(({ anchor, head }) => ({ anchor, head })),
       getMainSelectionIndex: () => view.state.selection.mainIndex,
-      setSelections: (ranges, primary = ranges.length - 1) =>
-        view.dispatch({ selection: toSelection(ranges, primary) }),
-      applyChanges: (changes) => view.dispatch({ changes }),
-      applyTransaction: (changes, ranges, primary, mode, _registers, cursor) =>
+      applyTransaction: (changes, ranges, primary, mode, cursor) =>
         this.apply(changes, ranges, primary, mode, cursor),
-      operation: (callback) => callback(),
-      // Part of `applyTransaction`.
-      setMode: () => {},
-      undo: run("undo"),
-      redo: run("redo"),
-      indent: (direction) => run(direction === "more" ? "indent" : "unindent")(),
-      toggleComment: run("toggle_comments"),
-      scroll: (command) => scrolls[command](),
-      readClipboard: () => navigator.clipboard.readText(),
-      writeClipboard: (text) => navigator.clipboard.writeText(text),
+      ...systemClipboard,
       changeTheme: (name) => this.changeTheme(name),
       showRecording: (register) => this.panel.setRecording(register),
       showJumpLabels: (labels) => this.showJumpLabels(labels),

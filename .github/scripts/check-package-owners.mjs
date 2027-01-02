@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 
-const packages = ["codemirror-helix-core", "codemirror-helix-cm5"];
-if (process.argv[2]?.startsWith("wasm-v")) {
-  packages.push("@eastsun5566/codemirror-helix-cm6");
-}
+const packages = [
+  "codemirror-helix-core",
+  "codemirror-helix-cm5",
+  "@eastsun5566/codemirror-helix-cm6",
+];
 
 for (const name of packages) {
   try {

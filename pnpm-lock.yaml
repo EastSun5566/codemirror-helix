@@ -314,30 +314,12 @@ importers:
       '@types/codemirror':
         specifier: ^5.60.17
         version: 5.60.18
-      '@wdio/cli':
-        specifier: 'catalog:'
-        version: 9.33.1(@types/node@20.19.42)(expect-webdriverio@7.0.1)(supports-color@8.1.1)
-      '@wdio/local-runner':
-        specifier: 'catalog:'
-        version: 9.33.1(@wdio/globals@9.33.1)(supports-color@8.1.1)(webdriverio@9.33.1(supports-color@8.1.1))
-      '@wdio/mocha-framework':
-        specifier: 'catalog:'
-        version: 9.33.1(supports-color@8.1.1)
-      '@wdio/spec-reporter':
-        specifier: 'catalog:'
-        version: 9.33.1
-      '@wdio/types':
-        specifier: 'catalog:'
-        version: 9.33.1
       codemirror:
         specifier: 'catalog:'
         version: 5.65.21
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
-      vite:
-        specifier: 'catalog:'
-        version: 8.4.1(@types/node@20.19.42)(esbuild@0.28.0)(jiti@2.7.0)(tsx@4.22.4)
 
   packages/codemirror-helix-cm6:
     dependencies:

@@ -7,7 +7,7 @@
   "contributors": [
     "Michael Wang"
   ],
-  "description": "Editor-independent Helix keybinding engine shared by CodeMirror adapters",
+  "description": "Helix engine, as WebAssembly, for CodeMirror adapters",
   "keywords": [
     "editor",
     "helix",
@@ -15,8 +15,7 @@
   ],
   "scripts": {
     "build": "rm -rf ./dist && tsc -p tsconfig.build.json && sh ./copy-wasm.sh",
-    "test": "node --test test/engine.test.mjs test/portable.test.mjs",
-    "test:wasm": "node --test test/wasm.test.mjs",
+    "test": "node --test test/engine.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "prepack": "test -s dist/helix.wasm && test -s dist/licenses/rust.txt"
   },
@@ -31,10 +30,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./wasm": {
-      "types": "./dist/wasm.d.ts",
-      "import": "./dist/wasm.js"
     },
     "./helix.wasm": "./dist/helix.wasm"
   },

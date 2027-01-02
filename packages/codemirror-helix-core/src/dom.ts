@@ -1,5 +1,24 @@
 // What the bindings for CodeMirror 5 and 6 share of the browser.
-import type { HelixMode, HelixPromptRequest } from "./types.js";
+import type { HelixMode, HelixPromptRequest, HelixWindow } from "./types.js";
+
+/**
+ * @internal The system clipboard. Browsers only have it on HTTPS pages and localhost, and
+ * these functions then reject instead of throwing.
+ */
+export const systemClipboard = {
+  async readClipboard() {
+    if (!navigator.clipboard) {
+      throw new Error("System clipboard is unavailable");
+    }
+    return navigator.clipboard.readText();
+  },
+  async writeClipboard(text: string) {
+    if (!navigator.clipboard) {
+      throw new Error("System clipboard is unavailable");
+    }
+    await navigator.clipboard.writeText(text);
+  },
+};
 
 export function normalizeHelixKey(event: KeyboardEvent) {
   const key = event.key === " " ? "Space" : event.key === "Esc" ? "Escape" : event.key;
@@ -15,16 +34,6 @@ export function normalizeHelixKey(event: KeyboardEvent) {
 /** Whether a terminal reports the key, unlike a lone modifier or keys such as Cmd-C. */
 export function isTerminalKey(key: string) {
   return !/(^|-)((Shift|Control|Alt|Meta)$|Meta-)/u.test(key);
-}
-
-export interface HelixWindow {
-  height: number;
-  /** Document offsets where the visible rows start. */
-  rows: number[];
-  /** Whether the editor cannot scroll further down. */
-  atEnd?: boolean;
-  /** The first visible column. */
-  left?: number;
 }
 
 /** @internal Measure the text rows of a vertically scrolled CodeMirror view. */
@@ -85,7 +94,7 @@ export interface HelixPanel {
   setMessage(text: string, error?: boolean): void;
   setRecording(register?: string): void;
   setPosition(text: string): void;
-  showPrompt(request: HelixPromptRequest, selectText?: boolean): void;
+  showPrompt(request: HelixPromptRequest): void;
   destroy(): void;
 }
 
@@ -111,7 +120,7 @@ export function createHelixPanel(doc: Document, focusEditor: () => void): HelixP
   /** Removes the open prompt without telling the engine. */
   let closePrompt: (() => void) | undefined;
 
-  function showPrompt(request: HelixPromptRequest, selectText = false) {
+  function showPrompt(request: HelixPromptRequest) {
     closePrompt?.();
     const { history = [], commands = [] } = request;
     const prompt = create("form", "prompt");
@@ -247,9 +256,6 @@ export function createHelixPanel(doc: Document, focusEditor: () => void): HelixP
     });
     complete();
     input.focus();
-    if (selectText) {
-      input.select();
-    }
   }
 
   return {

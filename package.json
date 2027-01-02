@@ -11,13 +11,11 @@
     "demo:cm5": "pnpm --filter codemirror-helix-cm5-playground run dev",
     "format": "oxfmt",
     "lint": "oxfmt --check && oxlint",
-    "test": "pnpm run test:core && pnpm run test:cm5",
-    "test:core": "pnpm --filter codemirror-helix-core run test",
-    "test:cm5": "pnpm --filter codemirror-helix-cm5 run test",
+    "test": "pnpm --filter codemirror-helix-core run test",
     "test:package": "node .github/scripts/test-package.mjs",
-    "test:wasm": "pnpm --filter codemirror-helix-core run test:wasm && pnpm --filter helix-parity run test",
-    "typecheck": "pnpm --filter codemirror-helix-core run build && pnpm -r run typecheck",
-    "pack:check": "pnpm -r --filter \"./packages/*\" exec pnpm pack --dry-run"
+    "typecheck": "pnpm run build:lib && pnpm -r run typecheck",
+    "pack:check": "pnpm -r --filter \"./packages/*\" exec pnpm pack --dry-run",
+    "test:parity": "pnpm --filter helix-parity run test"
   },
   "devDependencies": {
     "npm": "11.21.1",

@@ -16,7 +16,7 @@ The tests need `expect`, Chrome, Firefox and the [build with grammars](../../eng
 export HELIX_WASM_SYNTAX=1
 pnpm run build:wasm
 sh test/parity/build-native.sh
-CI=1 pnpm run test:wasm
+CI=1 pnpm run test:parity
 ```
 
 `build-native.sh` builds hx from the commit of the engine, once as released and once with a

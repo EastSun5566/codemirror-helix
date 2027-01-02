@@ -2678,6 +2678,125 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     });
   }
 
+  for (const height of ["300px", "auto"]) {
+    it(`shows the panel of cm5 inside an editor with height ${height}`, async () => {
+      const layout = await browser.execute((height) => {
+        window.helixParity.reset("line\n".repeat(height === "auto" ? 5 : 60), 0);
+        const { cm5 } = window.helixParity;
+        cm5.setSize(null, height);
+        cm5.scrollTo(0, 1e6);
+        const root = cm5.getWrapperElement();
+        const panel = root.querySelector(".cm-helix-panel")!;
+        root.scrollIntoView({ block: "center" });
+        const { top, bottom, left, width } = panel.getBoundingClientRect();
+        const bar = root.querySelector<HTMLElement>(".CodeMirror-vscrollbar")!;
+        const info = cm5.getScrollInfo();
+        return {
+          top,
+          bottom,
+          seen: panel.contains(
+            document.elementFromPoint(left + width / 2, (top + bottom) / 2),
+          ),
+          editorBottom: root.getBoundingClientRect().bottom,
+          editorHeight: root.offsetHeight,
+          textBottom: cm5.charCoords({ line: cm5.lastLine(), ch: 0 }, "window").bottom,
+          barBottom: bar.getBoundingClientRect().bottom,
+          barRange: bar.scrollHeight - bar.clientHeight,
+          range: info.height - info.clientHeight,
+        };
+      }, height);
+      expect(layout.seen).toBe(true);
+      expect(Math.abs(layout.bottom - layout.editorBottom)).toBeLessThan(1);
+      expect(layout.textBottom).toBeLessThanOrEqual(layout.top + 1);
+      if (height === "300px") {
+        expect(layout.editorHeight).toBe(300);
+        expect(Math.abs(layout.barBottom - layout.top)).toBeLessThan(1);
+        expect(Math.abs(layout.barRange - layout.range)).toBeLessThanOrEqual(1);
+      }
+    });
+  }
+
+  it("only lets the user edit cm5 directly in Insert mode", async () => {
+    await open("cm5");
+    const type = (text: string) =>
+      browser.execute((text) => {
+        window.helixParity.cm5.replaceSelection(text, undefined, "+input");
+        return window.helixParity.cm5.getValue();
+      }, text);
+    expect(await type("x")).toBe("one two\n");
+    await press("i");
+    expect(await type("x")).toBe("xone two\n");
+  });
+
+  it("changes the theme of cm5 and removes everything with destroy", async () => {
+    await open("cm5");
+    const state = () =>
+      browser.execute(() => {
+        const { cm5 } = window.helixParity;
+        const root = cm5.getWrapperElement();
+        return {
+          theme: cm5.getOption("theme"),
+          panels: root.querySelectorAll(".cm-helix-panel").length,
+          classes: ["cm-helix", "cm-fat-cursor"].filter((name) =>
+            root.classList.contains(name),
+          ),
+          mode: root.getAttribute("data-helix-mode"),
+          touch: cm5.getOption("selectionsMayTouch"),
+        };
+      });
+    await browser.execute(
+      () => void window.helixParity.controller("cm5").changeTheme("monokai"),
+    );
+    expect(await state()).toEqual({
+      theme: "monokai",
+      panels: 1,
+      classes: ["cm-helix", "cm-fat-cursor"],
+      mode: "normal",
+      touch: true,
+    });
+    await browser.execute(() => {
+      const controller = window.helixParity.controller("cm5");
+      if ("destroy" in controller) {
+        controller.destroy();
+      }
+    });
+    expect(await state()).toEqual({
+      theme: "default",
+      panels: 0,
+      classes: [],
+      mode: null,
+      touch: false,
+    });
+  });
+
+  for (const name of editors) {
+    it(`reports a missing clipboard and keeps the undo history in ${name}`, async () => {
+      await open(name);
+      await browser.execute(() =>
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: undefined,
+        }),
+      );
+      await press("x");
+      await press("d");
+      for (const key of ["y", "p"]) {
+        await press(" ");
+        await press(key);
+        await expect($(`#${name} .cm-helix-message`)).toHaveText(
+          "System clipboard is unavailable",
+        );
+      }
+      await press("u");
+      expect(
+        await browser.execute((name) => {
+          const { cm5, cm6 } = window.helixParity;
+          return name === "cm5" ? cm5.getValue() : cm6.state.doc.toString();
+        }, name),
+      ).toBe("one two\n");
+    });
+  }
+
   it("draws the cursors of CM6 as blocks", async () => {
     await open("cm6", "a🙂b\n\nc");
     const cursors = async () =>

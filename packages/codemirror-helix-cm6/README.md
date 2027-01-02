@@ -55,7 +55,7 @@ getHelix(next)?.applyGlobalSnapshot(getHelix(previous)!.snapshot(true));
 
 It also has `getMode()`, `resetMode()`, `readRegister(name)` and `changeTheme(name)`.
 
-The [core package](https://github.com/EastSun5566/codemirror-helix/blob/master/packages/codemirror-helix-core/README.md#behavior-of-the-wasm-engine)
+The [core package](https://github.com/EastSun5566/codemirror-helix/blob/master/packages/codemirror-helix-core/README.md#behavior)
 describes the behavior and its limits. It is the same for
 [CodeMirror 5](https://www.npmjs.com/package/codemirror-helix-cm5).
 

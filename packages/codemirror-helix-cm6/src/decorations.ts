@@ -7,11 +7,11 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
+  helixJumpLabelElement,
   nextGraphemeBreak,
   previousGraphemeBreak,
   type HelixMode,
 } from "codemirror-helix-core";
-import { helixJumpLabelElement } from "codemirror-helix-core/wasm";
 
 export const setMode = StateEffect.define<HelixMode>();
 export const modeField = StateField.define<HelixMode>({

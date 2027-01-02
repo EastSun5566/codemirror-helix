@@ -1,0 +1,16 @@
+name: Build Helix
+description: Builds helix.wasm with its grammars, and the packages that use it
+
+runs:
+  using: composite
+  steps:
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: "0.17.1"
+        use-cache: false
+    - run: rustup target add wasm32-wasip1
+      shell: bash
+    - run: pnpm run build:wasm
+      shell: bash
+      env:
+        HELIX_WASM_SYNTAX: "1"

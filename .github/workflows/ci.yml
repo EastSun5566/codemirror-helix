@@ -41,19 +41,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
-      - run: pnpm run typecheck
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: "0.17.1"
-          use-cache: false
-      - run: rustup target add wasm32-unknown-unknown wasm32-wasip1
-      - name: Build both Helix WASM variants
+      - uses: ./.github/actions/build-wasm
+      - name: Build the variant without grammars
         run: |
+          rustup target add wasm32-unknown-unknown
           HELIX_WASM_SYNTAX='' sh engine/build.sh
-          sh engine/build.sh
+      - run: pnpm run typecheck
       - run: pnpm run build
-      - run: pnpm run test:core
-      - run: pnpm run test:cm5
+      - run: pnpm test
       - run: pnpm run pack:check
       - run: pnpm run test:package
 
@@ -69,13 +64,8 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: "0.17.1"
-          use-cache: false
-      - run: rustup target add wasm32-wasip1
+      - uses: ./.github/actions/build-wasm
       - run: sudo apt-get update && sudo apt-get install -y expect
-      - run: pnpm run build:wasm
       - id: native
         uses: actions/cache@v4
         with:
@@ -86,4 +76,4 @@ jobs:
           key: native-hx-${{ runner.os }}-${{ hashFiles('engine/*.sh', 'engine/*.patch', 'test/parity/build-native.sh', 'test/parity/*.patch') }}
       - if: steps.native.outputs.cache-hit != 'true'
         run: sh test/parity/build-native.sh
-      - run: pnpm run test:wasm
+      - run: pnpm run test:parity

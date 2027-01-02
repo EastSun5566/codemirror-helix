@@ -12,8 +12,7 @@ This repository is a fork of Roberto Vidal's original
 ## Packages
 
 - [`@eastsun5566/codemirror-helix-cm6`](./packages/codemirror-helix-cm6): for CodeMirror 6
-- [`codemirror-helix-cm5`](./packages/codemirror-helix-cm5): for CodeMirror 5. `/wasm` has this engine;
-  the default entry still has the older one in TypeScript.
+- [`codemirror-helix-cm5`](./packages/codemirror-helix-cm5): for CodeMirror 5
 - [`codemirror-helix-core`](./packages/codemirror-helix-core): what both share, with the WASM
 
 ## Structure
@@ -35,8 +34,8 @@ pnpm install
 pnpm run build:wasm # needs Rust, see engine/README.md
 pnpm run lint
 pnpm run build
-pnpm test
-pnpm run test:wasm # the comparison, see test/parity/README.md
+pnpm test # the engine
+pnpm run test:parity # both editors against native hx, see test/parity/README.md
 ```
 
 Run `pnpm run demo` for CM6 or `pnpm run demo:cm5` for CM5.

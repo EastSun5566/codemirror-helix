@@ -4,11 +4,7 @@ import "codemirror-helix-cm5/style.css";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import type { HelixConfig } from "codemirror-helix-core";
-import {
-  helix as cm5Helix,
-  loadHelix,
-  type HelixCm5WasmOptions,
-} from "codemirror-helix-cm5/wasm";
+import { helix as cm5Helix, loadHelix, type HelixCm5Options } from "codemirror-helix-cm5";
 import {
   getHelix,
   helix as cm6Helix,
@@ -98,7 +94,7 @@ async function start() {
         ":buffer-next": ({ count }) => record(":buffer-next", count),
         global_search: (_context, [query]) => record("global_search", query),
       },
-    } satisfies HelixCm5WasmOptions & HelixCm6Options;
+    } satisfies HelixCm5Options & HelixCm6Options;
     controller = cm5Helix(cm5, options);
     cm6?.destroy();
     cm6 = new EditorView({
