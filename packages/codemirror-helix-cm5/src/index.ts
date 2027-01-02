@@ -5,7 +5,9 @@ import {
   helixJumpLabelElement,
   isTerminalKey,
   measureHelixWindow,
+  nextGraphemeBreak,
   normalizeHelixKey,
+  previousGraphemeBreak,
   scrollHelixPage,
   systemClipboard,
   type HelixCommandDefinition,
@@ -34,7 +36,9 @@ export type {
 
 export interface HelixCm5Options {
   runtime: HelixRuntime;
-  config?: HelixConfig;
+  config?: HelixConfig & {
+    "editor.cursor-shape.insert"?: "block" | "bar";
+  };
   /** Restores what `snapshot()` returned. */
   init?: HelixSnapshot;
   /** Restores only what editors share: the registers and the theme. */
@@ -73,6 +77,20 @@ function linePadding(text: HTMLElement) {
   return style ? parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) : 0;
 }
 
+/** As in hx, the cursor is the last character of a selection that goes forward. */
+function cursorOf(
+  editor: CodeMirror.Editor,
+  { anchor, head }: CodeMirror.Range,
+): CodeMirror.Position {
+  const { line, ch } = head;
+  if (line < anchor.line || (line === anchor.line && ch <= anchor.ch)) {
+    return head;
+  }
+  return ch === 0
+    ? { line: line - 1, ch: editor.getLine(line - 1).length }
+    : { line, ch: previousGraphemeBreak(editor.getLine(line), ch) };
+}
+
 /**
  * Adds Helix to a CodeMirror 5 editor, with its keys, a status line and prompts.
  * Load the `runtime` once with `loadHelix()` and share it between editors.
@@ -102,11 +120,43 @@ export function helix(
     if (renderedMode !== mode) {
       renderedMode = mode;
       wrapper.setAttribute("data-helix-mode", mode);
-      wrapper.classList.toggle("cm-fat-cursor", mode !== "insert");
+      wrapper.classList.toggle(
+        "cm-helix-bar-cursor",
+        mode === "insert" && options.config?.["editor.cursor-shape.insert"] === "bar",
+      );
       panel.setMode(mode);
       options.onModeChange?.(mode);
       editor.refresh();
     }
+  }
+
+  let cursors: CodeMirror.TextMarker<CodeMirror.Position | CodeMirror.MarkerRange>[] = [];
+  /** CodeMirror itself only draws the cursor of an empty selection. */
+  function drawCursors() {
+    editor.operation(() => {
+      cursors.forEach((cursor) => cursor.clear());
+      cursors = editor.listSelections().map((range) => {
+        const from = cursorOf(editor, range);
+        const line = editor.getLine(from.line);
+        if (from.ch < line.length) {
+          const to = { line: from.line, ch: nextGraphemeBreak(line, from.ch) };
+          return editor.markText(from, to, { className: "cm-helix-cursor" });
+        }
+        // There is no character at the end of a line.
+        const widget = wrapper.ownerDocument.createElement("span");
+        widget.className = "cm-helix-end-cursor";
+        const block = wrapper.ownerDocument.createElement("span");
+        block.className = "cm-helix-cursor";
+        block.textContent = " ";
+        widget.append(block);
+        return editor.setBookmark(from, { widget });
+      });
+      const { line, ch } = cursorOf(
+        editor,
+        editor.listSelections()[adapter.getMainSelectionIndex()],
+      );
+      panel.setPosition(line + 1, editor.getLine(line).slice(0, ch));
+    });
   }
 
   const text = wrapper.querySelector<HTMLElement>(".CodeMirror-lines")!;
@@ -274,7 +324,9 @@ export function helix(
     },
   });
 
-  wrapper.classList.add("cm-helix");
+  // CodeMirror then hides the caret of the browser too.
+  wrapper.classList.add("cm-helix", "cm-fat-cursor");
+  drawCursors();
   // The panel takes some of the height that CodeMirror measured.
   editor.refresh();
 
@@ -387,6 +439,9 @@ export function helix(
   editor.on("beforeChange", onBeforeChange);
   editor.on("changes", onChanges);
   editor.on("cursorActivity", onCursor);
+  editor.on("cursorActivity", drawCursors);
+  // The text of a cursor can change without moving it.
+  editor.on("changes", drawCursors);
   editor.on("paste", onPaste);
 
   return {
@@ -407,9 +462,13 @@ export function helix(
       editor.off("beforeChange", onBeforeChange);
       editor.off("changes", onChanges);
       editor.off("cursorActivity", onCursor);
+      editor.off("cursorActivity", drawCursors);
+      editor.off("changes", drawCursors);
+      cursors.forEach((cursor) => cursor.clear());
       editor.off("paste", onPaste);
       panel.destroy();
       wrapper.classList.toggle("cm-fat-cursor", hadFatCursorClass);
+      wrapper.classList.remove("cm-helix-bar-cursor");
       if (!hadRootClass) {
         wrapper.classList.remove("cm-helix");
       }

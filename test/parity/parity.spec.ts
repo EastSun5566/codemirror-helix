@@ -2737,6 +2737,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
         return {
           theme: cm5.getOption("theme"),
           panels: root.querySelectorAll(".cm-helix-panel").length,
+          cursors: root.querySelectorAll(".cm-helix-cursor").length,
           classes: ["cm-helix", "cm-fat-cursor"].filter((name) =>
             root.classList.contains(name),
           ),
@@ -2750,6 +2751,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     expect(await state()).toEqual({
       theme: "monokai",
       panels: 1,
+      cursors: 1,
       classes: ["cm-helix", "cm-fat-cursor"],
       mode: "normal",
       touch: true,
@@ -2763,6 +2765,7 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     expect(await state()).toEqual({
       theme: "default",
       panels: 0,
+      cursors: 0,
       classes: [],
       mode: null,
       touch: false,
@@ -2797,30 +2800,36 @@ describe("CM5 and CM6 share the upstream Helix WASM engine", () => {
     });
   }
 
-  it("draws the cursors of CM6 as blocks", async () => {
-    await open("cm6", "a🙂b\n\nc");
-    const cursors = async () =>
-      browser.execute(() =>
-        [...document.querySelectorAll("#cm6 .cm-helix-cursor")].map(
-          ({ textContent }) => textContent,
-        ),
-      );
-    for (const [key, drawn, position] of [
-      ["l", ["🙂"], "1:2"],
-      ["v", ["🙂"], "1:2"],
-      ["l", ["b"], "1:3"],
-      ["l", [" "], "1:4"],
-      ["Escape", [" "], "1:4"],
-      ["j", [" "], "2:1"],
-      ["%", ["c"], "3:1"],
-      ["Alt-s", ["b", " ", "c"], "1:3"],
-      ["i", ["a", " ", "c"], "1:1"],
-    ] as const) {
-      await press(key);
-      expect({ key, drawn: await cursors() }).toEqual({ key, drawn });
-      await expect($("#cm6 .cm-helix-position")).toHaveText(position);
-    }
-  });
+  for (const name of editors) {
+    it(`draws the cursors of ${name} as blocks`, async () => {
+      await open(name, "a🙂b\n\nc");
+      const cursors = async () =>
+        browser.execute(
+          (name) =>
+            [...document.querySelectorAll(`#${name} .cm-helix-cursor`)].map(
+              ({ textContent }) => textContent,
+            ),
+          name,
+        );
+      for (const [key, drawn, position] of [
+        ["l", ["🙂"], "1:2"],
+        ["v", ["🙂"], "1:2"],
+        ["l", ["b"], "1:3"],
+        ["l", [" "], "1:4"],
+        ["Escape", [" "], "1:4"],
+        ["j", [" "], "2:1"],
+        ["%", ["c"], "3:1"],
+        ["Alt-s", ["b", " ", "c"], "1:3"],
+        ["i", ["a", " ", "c"], "1:1"],
+        ["Escape", ["a", " ", "c"], "1:1"],
+        ["d", [" "], "1:1"],
+      ] as const) {
+        await press(key);
+        expect({ key, drawn: await cursors() }).toEqual({ key, drawn });
+        await expect($(`#${name} .cm-helix-position`)).toHaveText(position);
+      }
+    });
+  }
 
   it("changes the theme and restores a snapshot in CM6", async () => {
     await open("cm6");

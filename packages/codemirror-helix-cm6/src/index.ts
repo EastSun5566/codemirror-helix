@@ -96,7 +96,6 @@ export type HelixCm6Controller = Pick<
 /** Marks the transactions of the engine, which it must not get back as edits. */
 const fromEngine = Annotation.define<boolean>();
 
-const graphemes = new Intl.Segmenter();
 const isMac = /Mac|iPhone|iPad/u.test(globalThis.navigator?.platform ?? "");
 
 function gutterWidth(view: EditorView) {
@@ -339,8 +338,7 @@ class HelixPlugin implements PluginValue {
     const { state } = this.view;
     const cursor = cursorOf(state, state.selection.main);
     const line = state.doc.lineAt(cursor);
-    const before = [...graphemes.segment(line.text.slice(0, cursor - line.from))];
-    this.panel.setPosition(`${line.number}:${before.length + 1}`);
+    this.panel.setPosition(line.number, line.text.slice(0, cursor - line.from));
   }
 
   clearMessage() {

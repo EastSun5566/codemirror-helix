@@ -1,4 +1,5 @@
 .cm-helix {
+  --helix-cursor: rgb(128 128 128 / 60%);
   --helix-panel-background: #1f2430;
   --helix-panel-foreground: #f3f4f6;
   --helix-panel-muted: #aeb6c4;
@@ -89,6 +90,10 @@
   display: none;
 }
 
+.cm-helix-position {
+  margin-left: auto;
+}
+
 .cm-helix-recording {
   color: var(--helix-panel-accent);
   font-weight: 700;
@@ -143,8 +148,27 @@
   font-weight: 700;
 }
 
-.cm-helix[data-helix-mode="normal"] .CodeMirror-cursor,
-.cm-helix[data-helix-mode="select"] .CodeMirror-cursor {
-  border-left: 0;
-  width: 0.65em;
+/* The package draws its own cursors, which a selection would hide. */
+.cm-helix .CodeMirror-cursors {
+  display: none;
+}
+
+.cm-helix-cursor {
+  background: var(--helix-cursor);
+}
+
+.cm-helix-bar-cursor .cm-helix-cursor {
+  background: none;
+  box-shadow: inset 0.125rem 0 currentColor;
+}
+
+/* Takes no room, so that the line wraps as without it. */
+.cm-helix-end-cursor {
+  position: relative;
+}
+
+.cm-helix-end-cursor > span {
+  inset: 0 auto auto 0;
+  position: absolute;
+  white-space: pre;
 }
