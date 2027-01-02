@@ -51,7 +51,7 @@ editor.
 
 The [core package](https://github.com/EastSun5566/codemirror-helix/blob/master/packages/codemirror-helix-core/README.md#behavior)
 describes the behavior and its limits. It is the same for
-[CodeMirror 6](https://www.npmjs.com/package/@eastsun5566/codemirror-helix-cm6).
+[CodeMirror 6](https://www.npmjs.com/package/codemirror-helix-cm6).
 
 ## Upgrade from 0.1
 

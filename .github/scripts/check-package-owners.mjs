@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 const packages = [
   "codemirror-helix-core",
   "codemirror-helix-cm5",
-  "@eastsun5566/codemirror-helix-cm6",
+  "codemirror-helix-cm6",
 ];
 
 for (const name of packages) {

@@ -8,7 +8,7 @@ import { parts } from "./wdio.conf.ts";
 import type CodeMirror from "codemirror";
 import type { EditorView } from "@codemirror/view";
 import type { HelixConfig, HelixKeyBindings } from "codemirror-helix-core";
-import type { HelixCm6Controller } from "@eastsun5566/codemirror-helix-cm6";
+import type { HelixCm6Controller } from "codemirror-helix-cm6";
 
 declare global {
   interface Window {

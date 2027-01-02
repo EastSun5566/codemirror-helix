@@ -3,7 +3,7 @@ import { json } from "@codemirror/lang-json";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, lineNumbers } from "@codemirror/view";
-import { getHelix, helix as cm6Helix } from "@eastsun5566/codemirror-helix-cm6";
+import { getHelix, helix as cm6Helix } from "codemirror-helix-cm6";
 import CodeMirror from "codemirror";
 import { helix as cm5Helix, loadHelix } from "codemirror-helix-cm5";
 import type { HelixExternalCommand, HelixSnapshot } from "codemirror-helix-core";

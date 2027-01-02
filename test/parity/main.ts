@@ -5,11 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import type { HelixConfig } from "codemirror-helix-core";
 import { helix as cm5Helix, loadHelix, type HelixCm5Options } from "codemirror-helix-cm5";
-import {
-  getHelix,
-  helix as cm6Helix,
-  type HelixCm6Options,
-} from "@eastsun5566/codemirror-helix-cm6";
+import { getHelix, helix as cm6Helix, type HelixCm6Options } from "codemirror-helix-cm6";
 
 /** What the shell commands of the comparison with native hx do. */
 const shellCommands = new Map<string, (input: string) => string>([
