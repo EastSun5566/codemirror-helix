@@ -1,15 +1,14 @@
-name: Deploy CM5 demo
+name: Deploy demo
 
 on:
   push:
     branches: [master]
     paths:
-      - ".github/workflows/deploy-demo-cm5.yml"
+      - ".github/workflows/deploy-demo.yml"
       - ".github/actions/build-wasm/**"
-      - "apps/demo-cm5/**"
+      - "demo/**"
       - "engine/**"
-      - "packages/codemirror-helix-cm5/**"
-      - "packages/codemirror-helix-core/**"
+      - "packages/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -38,10 +37,10 @@ jobs:
       - uses: actions/configure-pages@v5
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/build-wasm
-      - run: pnpm --filter codemirror-helix-cm5-playground run build
+      - run: pnpm --filter helix-demo run build
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: apps/demo-cm5/dist
+          path: demo/dist
 
   deploy:
     environment:

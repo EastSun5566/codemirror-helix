@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 90rem;
+  padding: 1.5rem;
+}
+
+header,
+form {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+h1 {
+  font-size: 1.5rem;
+  margin: 0;
+}
+
+h2,
+h3 {
+  font-size: 1rem;
+  margin: 0.5rem 0;
+}
+
+main {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+}
+
+section {
+  min-width: 0;
+}
+
+#host {
+  min-height: 1.5em;
+}
+
+.editor {
+  border: 1px solid #8888;
+}
+
+.cm-editor,
+.CodeMirror {
+  font-size: 0.875rem;
+  height: 24rem;
+}
+
+.cm-scroller,
+.CodeMirror {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+
+.state {
+  margin: 0;
+  overflow: auto;
+}
