@@ -4,12 +4,12 @@ The editing of [Helix](https://helix-editor.com) in CodeMirror 6. It runs the Ru
 Helix itself, as WebAssembly.
 
 ```sh
-npm install @eastsun5566/codemirror-helix-cm6@alpha
+npm install codemirror-helix-cm6@alpha
 ```
 
 ```ts
 import { EditorView } from "@codemirror/view";
-import { getHelix, helix, loadHelix } from "@eastsun5566/codemirror-helix-cm6";
+import { getHelix, helix, loadHelix } from "codemirror-helix-cm6";
 
 // Load it once, and share it between editors.
 const runtime = await loadHelix();

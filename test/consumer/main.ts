@@ -1,7 +1,7 @@
 import CodeMirror from "codemirror";
 import { EditorView } from "@codemirror/view";
 import { loadHelix, helix as cm5Helix } from "codemirror-helix-cm5";
-import { helix as cm6Helix } from "@eastsun5566/codemirror-helix-cm6";
+import { helix as cm6Helix } from "codemirror-helix-cm6";
 import "codemirror-helix-cm5/style.css";
 
 async function start() {

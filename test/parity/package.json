@@ -10,7 +10,7 @@
   "dependencies": {
     "@codemirror/state": "catalog:",
     "@codemirror/view": "catalog:",
-    "@eastsun5566/codemirror-helix-cm6": "0.2.0-alpha.1",
+    "codemirror-helix-cm6": "0.2.0-alpha.1",
     "codemirror": "catalog:",
     "codemirror-helix-cm5": "0.2.0-alpha.1",
     "codemirror-helix-core": "0.2.0-alpha.1"

@@ -1,7 +1,7 @@
 # codemirror-helix-core
 
 What the Helix bindings for [CodeMirror 5](https://www.npmjs.com/package/codemirror-helix-cm5)
-and [CodeMirror 6](https://www.npmjs.com/package/@eastsun5566/codemirror-helix-cm6) share: the
+and [CodeMirror 6](https://www.npmjs.com/package/codemirror-helix-cm6) share: the
 engine of Helix as WebAssembly, and the status line with its prompts. Use one of those
 packages for an editor.
 
