@@ -1,6 +1,6 @@
 packages:
   - "packages/*"
-  - "apps/*"
+  - "demo"
   - "test/parity"
 
 # The packages depend on each other by version, so that npm can publish them as they are.

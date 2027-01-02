@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CodeMirror ❤️ Helix</title>
+  </head>
+  <body>
+    <header>
+      <h1>CodeMirror ❤️ Helix</h1>
+      <a href="https://github.com/EastSun5566/codemirror-helix">GitHub</a>
+    </header>
+    <p>
+      Both editors run the engine of Helix in one WebAssembly module. Press
+      <kbd>i</kbd> for Insert mode, <kbd>Esc</kbd> for Normal mode and <kbd>:</kbd> for
+      commands.
+    </p>
+    <form id="options">
+      <label>
+        Language
+        <select name="language">
+          <option value="typescript">TypeScript</option>
+          <option value="tsx">TSX</option>
+          <option value="javascript">JavaScript</option>
+          <option value="json">JSON</option>
+          <option value="text">Text</option>
+        </select>
+      </label>
+      <label>
+        Theme
+        <select name="theme">
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <label><input type="checkbox" name="wrap" /> Wrap lines</label>
+      <button type="reset">Reset</button>
+    </form>
+    <p id="host" role="status">Loading Helix…</p>
+    <main>
+      <section id="cm6">
+        <h2>CodeMirror 6</h2>
+        <div class="editor"></div>
+        <h3>State of the engine</h3>
+        <pre class="state"></pre>
+      </section>
+      <section id="cm5">
+        <h2>CodeMirror 5</h2>
+        <div class="editor"></div>
+        <h3>State of the engine</h3>
+        <pre class="state"></pre>
+      </section>
+    </main>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

@@ -1,8 +1,9 @@
 {
-  "extends": "../../packages/codemirror-helix-cm6/tsconfig.json",
+  "extends": "../packages/codemirror-helix-cm6/tsconfig.json",
   "compilerOptions": {
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "esModuleInterop": true,
     "types": ["vite/client"]
   },
   "include": ["."]

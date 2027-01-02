@@ -20,7 +20,7 @@ This repository is a fork of Roberto Vidal's original
 ```
 engine/     Rust: the Helix engine, built into helix.wasm
 packages/   TypeScript: what npm publishes (core, cm5, cm6)
-apps/       the demos
+demo/       one page with both editors
 test/       the comparison with native hx, and a test of the npm packages
 ```
 
@@ -38,7 +38,8 @@ pnpm test # the engine
 pnpm run test:parity # both editors against native hx, see test/parity/README.md
 ```
 
-Run `pnpm run demo` for CM6 or `pnpm run demo:cm5` for CM5.
+`pnpm run demo` opens both editors side by side, with the state of the engine. The
+[deployed demo](https://eastsun5566.github.io/codemirror-helix/) is the same page.
 
 ## Acknowledgements
 

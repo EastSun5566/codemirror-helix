@@ -11,16 +11,6 @@ import {
   type HelixCm6Options,
 } from "@eastsun5566/codemirror-helix-cm6";
 
-const samples = new Map([
-  ["json", ['{"key": [1, 2], "other": true}\n', "1"]],
-  ["javascript", ["function greet(name) {\n  return `hi ${name}`;\n}\n", "name"]],
-  ["typescript", ["type Pair = [Alpha, Beta];\n", "Alpha"]],
-  [
-    "tsx",
-    ['const page = <Card title="Hello"><strong>{value}</strong></Card>;\n', "value"],
-  ],
-]);
-
 /** What the shell commands of the comparison with native hx do. */
 const shellCommands = new Map<string, (input: string) => string>([
   ["echo hi", () => "hi\n"],
@@ -111,14 +101,7 @@ async function start() {
     });
   }
 
-  const language = new URLSearchParams(location.search).get("language") ?? "";
-  const sample = samples.get(language);
-  if (sample) {
-    const [text, token] = sample;
-    reset(text, text.lastIndexOf(token), undefined, language);
-  } else {
-    reset("move to     test\n", 5);
-  }
+  reset("move to     test\n", 5);
   return {
     cm5,
     calls,
