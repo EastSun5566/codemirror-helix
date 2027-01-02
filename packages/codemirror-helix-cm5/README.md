@@ -21,6 +21,7 @@ const controller = helix(editor, {
   runtime,
   config: {
     "editor.language": "typescript",
+    "editor.cursor-shape.insert": "bar", // "block" by default, as in hx
     keys: { insert: { j: { k: "normal_mode" } } },
   },
   externalCommands: {

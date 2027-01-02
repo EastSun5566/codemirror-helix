@@ -110,8 +110,8 @@ export function blockCursor(insertShape: "block" | "bar"): Extension {
 
 export const helixTheme = EditorView.baseTheme({
   "&.cm-helix-block-cursor .cm-cursor": { display: "none !important" },
-  ".cm-helix-cursor": { background: "#ccc" },
-  "&dark .cm-helix-cursor": { background: "#777" },
+  // Seen on the background and on a selection, in light and dark themes.
+  ".cm-helix-cursor": { background: "rgb(128 128 128 / 60%)" },
   ".cm-helix-jump-label": { position: "relative" },
   ".cm-helix-jump-label > span": {
     position: "absolute",

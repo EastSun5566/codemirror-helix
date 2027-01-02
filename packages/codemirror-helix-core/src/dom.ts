@@ -93,10 +93,13 @@ export interface HelixPanel {
   setMode(mode: HelixMode): void;
   setMessage(text: string, error?: boolean): void;
   setRecording(register?: string): void;
-  setPosition(text: string): void;
+  /** `before` is the text of the line before the cursor. */
+  setPosition(line: number, before: string): void;
   showPrompt(request: HelixPromptRequest): void;
   destroy(): void;
 }
+
+const graphemes = new Intl.Segmenter();
 
 /** @internal The status line and the prompts of both editors. */
 export function createHelixPanel(doc: Document, focusEditor: () => void): HelixPanel {
@@ -270,8 +273,8 @@ export function createHelixPanel(doc: Document, focusEditor: () => void): HelixP
     setRecording(register) {
       recording.textContent = register === undefined ? "" : `[${register}]`;
     },
-    setPosition(text) {
-      position.textContent = text;
+    setPosition(line, before) {
+      position.textContent = `${line}:${[...graphemes.segment(before)].length + 1}`;
     },
     showPrompt,
     destroy() {
